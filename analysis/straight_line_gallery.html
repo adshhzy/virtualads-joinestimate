@@ -1,0 +1,200 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>52 帧球场标线误差</title><style>
+:root{color-scheme:light;--paper:#f4f5ef;--ink:#192b28;--mute:#52685f;--rule:#b6c4b8;--nav:#174a3d;--accent:#12694c}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font-family:Inter,"Microsoft YaHei UI",system-ui,sans-serif}.page{max-width:1760px;margin:auto;padding:22px clamp(12px,3vw,50px) 52px}header{display:flex;align-items:end;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-bottom:12px;border-bottom:2px solid var(--nav)}h1{margin:0;font-size:clamp(22px,3vw,34px);letter-spacing:-.05em}h2{font-size:20px;margin:0 0 8px}a{color:var(--accent)}nav,.tools,.legend,.actions{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}.tools{padding:9px 0;border-bottom:1px solid var(--rule)}button,select{font:inherit;background:#fbfcf8;border:1px solid #aab9ac;color:var(--ink);padding:5px 8px;border-radius:3px;cursor:pointer}button:focus-visible,select:focus-visible,canvas:focus-visible{outline:3px solid #c57b18}button:hover{background:#deeadf}input{accent-color:var(--accent)}label{font-size:14px}.legend{font-size:13px;margin:10px 0;color:#32493e}.chip{display:inline-flex;align-items:center;gap:6px}.dot{width:11px;height:11px;display:inline-block;border:2px solid #9a4a17;border-radius:50%}.cross{color:#1184ad;font-size:20px;font-weight:900}.arrow{height:3px;width:24px;background:#bc4c30}.fields,.zooms{display:grid;gap:8px}.fields{grid-template-columns:1fr}.fields.dual{grid-template-columns:1fr 1fr}figure{margin:0;min-width:0}figcaption{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:14px;padding:5px 8px;background:#213c32;color:white}.fields canvas,.zooms canvas{width:100%;height:auto;display:block;background:#23352b}.fields canvas{cursor:crosshair}.meta{font-size:12px;color:#d1ddd4}p{margin:6px 0;color:var(--mute);line-height:1.5;font-size:14px}.inspect{padding:14px 0}.zooms{grid-template-columns:repeat(3,1fr);margin:6px 0}.zooms figcaption{background:#344e42}.tables{display:grid;grid-template-columns:1fr 1fr;gap:20px}.tables section{min-width:0;margin:12px 0}.scroll{overflow:auto;max-height:405px}table{width:100%;border-collapse:collapse;font-size:14px;text-align:right}th,td{padding:5px 7px;border-bottom:1px solid var(--rule);white-space:nowrap}th{position:sticky;top:0;background:var(--paper);font-weight:600}th:first-child,td:first-child{text-align:left}td button{padding:1px 5px;border:none;background:transparent;color:var(--accent);text-align:left}tr.active td{background:#d6e8d9}.mono,td:not(:first-child){font-family:"Cascadia Mono","Microsoft YaHei UI",monospace;font-variant-numeric:tabular-nums}.empty{color:#5f6b5e}.links{margin:10px 0}.note{font-size:12px}details{margin-top:8px}summary{cursor:pointer;color:var(--nav);font-weight:650}[hidden]{display:none!important}
+@media(max-width:750px){.page{padding:12px 8px}.fields.dual,.tables{grid-template-columns:1fr}.zooms{gap:3px}.zooms figcaption{font-size:12px;padding:3px}.tools{gap:6px}select,button{max-width:100%;font-size:13px}}</style></head><body><main class="page">
+<header><h1>球场直线 · 原图投影误差</h1><nav><a id="staticFrame">本帧完整 JPG</a><a href="marking_overview.png">按线汇总图</a><a href="paint/examples.png">原图漆心复核</a><a id="normalStandard">新版完整图库</a><a id="v2Standard">旧版完整图库</a><a id="siftPairs">SIFT 帧对</a><a href="points.csv">逐点 CSV</a></nav></header>
+<div class="tools"><button id="prev">← 上一帧</button><label>帧 <select id="frame"></select></label><button id="next">下一帧 →</button><button data-fid="151438">151438</button><button data-fid="8442">08442</button><button data-fid="39934">39934</button><label>标线 <select id="label"></select></label></div>
+<div class="tools"><label>相机 <select id="camera"><option value="normal">新版 · 像素法向</option><option value="dual">旧版 / 新版并排</option><option value="v2">旧版 · 地面中圈残差</option></select></label>
+<label>底图 <select id="base"><option value="full">完整标定画面</option><option value="clean">原图＋直线误差</option><option value="raw">仅原图</option></select></label>
+<label>测量起点 <select id="source"><option value="sample">拟合使用的 LSD 采样点</option><option value="paint">原图可确认的白漆中心</option></select></label>
+<label><input id="sift" type="checkbox" checked> SIFT</label><label><input id="projection" type="checkbox" checked> 标线投影</label><label><input id="vectors" type="checkbox" checked> 误差线段</label><label><input id="numbers" type="checkbox"> 点旁显示像素值</label></div>
+<div class="legend"><span class="chip"><i class="dot"></i>测量起点</span><span class="chip"><b class="cross">×</b>本版投影最近点</span><span class="chip"><i class="arrow"></i>两点的实际间距</span><span class="chip">旧版橙色虚线 · 新版青色实线</span></div>
+<div id="fields" class="fields"><figure id="figv2" hidden><figcaption>旧版 · 地面中圈残差 <span id="meta_v2" class="meta"></span></figcaption><canvas id="v2" width="1920" height="1080"></canvas></figure><figure id="fignormal"><figcaption>新版 · 像素法向中圈残差 <span id="meta_normal" class="meta"></span></figcaption><canvas id="normal" width="1920" height="1080"></canvas></figure></div>
+<p id="status"></p>
+<section class="inspect"><div class="actions"><h2>采样位置放大</h2><button id="worst">查看当前范围内新版最大误差</button><label>原图窗口 <select id="window"><option value="96">96 px</option><option value="160" selected>160 px</option><option value="256">256 px</option><option value="448">448 px</option></select></label></div><p id="pointStatus"></p>
+<div class="zooms"><figure><figcaption>同一位置 · 原图</figcaption><canvas id="zoomraw" width="480" height="225"></canvas></figure><figure><figcaption>旧版 · 原图叠加</figcaption><canvas id="zoomv2" width="480" height="225"></canvas></figure><figure><figcaption>新版 · 原图叠加</figcaption><canvas id="zoomnormal" width="480" height="225"></canvas></figure></div><p class="note">点选整帧中的测量点或下表的行可切换放大区域。放大图边缘的白色刻度对准测量起点。</p></section>
+<div class="tables"><section><h2>本帧各条直线</h2><div class="scroll"><table><thead><tr><th>标线</th><th>可比较点</th><th>旧均值 px</th><th>新均值 px</th><th>新最大 px</th></tr></thead><tbody id="byMark"></tbody></table></div></section>
+<section><h2>当前范围内的逐点误差</h2><div class="scroll"><table><thead><tr><th>标线 / 点</th><th>旧 px</th><th>新 px</th><th>新−旧 px</th><th>漆心复核</th></tr></thead><tbody id="pointRows"></tbody></table></div></section></div>
+<details><summary>图层与读数说明</summary><p>完整画面保留 viz_compare_frames 的相机读数、全局点、全部标线和对应的 SIFT 端点。原图和误差叠加均使用 1920×1080 带畸变像素。误差线段连接拟合采样或经原图复核的漆心与有限投影标线上的最近点，“新−旧”为两段距离之差。</p><p>开启“原图可确认的白漆中心”仅显示通过图像复核的测量。没有该类读数的帧或标线显示横线。</p><p><a href="paint/focus_frames.png">三个重点帧的实际漆带</a> · <a href="paint/ambiguous.png">无法确认漆心的原图位置</a></p></details>
+<script id="data" type="application/json">__GALLERY_FRAMES__</script>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const frames = JSON.parse(byId("data").textContent);
+const names = {"Side line bottom":"下边线","Side line left":"左侧底线","Side line right":"右侧底线","Middle line":"中线","Big rect. left main":"左大禁区前沿","Big rect. right main":"右大禁区前沿","Big rect. left bottom":"左大禁区下边","Big rect. right bottom":"右大禁区下边","Small rect. left main":"左小禁区前沿","Small rect. right main":"右小禁区前沿"};
+const nameOf = label => names[label] || label;
+const fmt = v => Number.isFinite(v) ? v.toFixed(2) : "—";
+const delta = (v,w) => Number.isFinite(v)&&Number.isFinite(w) ? (w-v>0?"+":"")+fmt(w-v) : "—";
+const native = ["v2","normal"], colors = {v2:"#ffad55",normal:"#2debe2"};
+let current, selected=null, imageSet={}, generation=0;
+const memory=new Map();
+function getImage(url){
+  if(!memory.has(url)){
+    const pending=new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>reject(new Error("图像无法读取 "+url));img.src=url;});
+    memory.set(url,pending);
+    if(memory.size>20)memory.delete(memory.keys().next().value);
+  }
+  return memory.get(url);
+}
+function activeRows(){const mark=byId("label").value;return current.points.filter(p=>!mark||p.label===mark);}
+function origin(p){return byId("source").value==="paint"?p.paint:p.xy;}
+function endpoint(p,key){return p[key+(byId("source").value==="paint"?"_paint":"")];}
+function available(p){return origin(p)&&endpoint(p,"v2")&&endpoint(p,"normal");}
+function maximum(){return activeRows().filter(available).sort((a,b)=>endpoint(b,"normal")[2]-endpoint(a,"normal")[2])[0] || null;}
+function line(ctx,a,b,color,width){ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=width;ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}
+function ring(ctx,p,r,color,width){ctx.beginPath();ctx.arc(p[0],p[1],r,0,Math.PI*2);ctx.lineWidth=width;ctx.strokeStyle=color;ctx.stroke();}
+function path(ctx,points,color,width){
+  if(points.length<2)return;
+  ctx.beginPath();ctx.moveTo(...points[0]);for(const p of points.slice(1))ctx.lineTo(...p);ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();
+}
+function overlays(ctx,key,zoom=false){
+  const mark=byId("label").value, selectedMark=mark||(zoom&&selected?selected.label:null);
+  if(byId("projection").checked){
+    for(const [label,states] of Object.entries(current.paths)){
+      if(selectedMark&&selectedMark!==label)continue;
+      ctx.setLineDash(key==="v2"?[9,5]:[]);
+      for(const poly of states[key]){
+        path(ctx,poly,"#152a24",zoom?2:4);path(ctx,poly,colors[key],zoom?1:2.2);
+      }
+    }
+    ctx.setLineDash([]);
+  }
+  if(!byId("vectors").checked)return;
+  const rows=zoom?[selected].filter(Boolean):activeRows();
+  for(const p of rows){
+    const a=origin(p), e=endpoint(p,key);
+    if(!a||!e)continue;
+    const b=e.slice(0,2),large=zoom?false:p===selected;
+    line(ctx,a,b,"#162520",zoom?1.7:4);line(ctx,a,b,"#ff7754",zoom?0.9:2.2);
+    ring(ctx,a,zoom?2.6:5, "#182520",zoom?1.5:3.8);
+    ring(ctx,a,zoom?2.6:5, "#ffed80",zoom?0.8:2);
+    const r=zoom?2.3:4;
+    for(const sign of [-1,1]){
+      const u=[b[0]-r,b[1]-r*sign],v=[b[0]+r,b[1]+r*sign];
+      line(ctx,u,v,"#142723",zoom?1.8:3.8);line(ctx,u,v,"#80eefd",zoom?.9:2);
+    }
+    if(large)ring(ctx,a,12,"white",2);
+    if(!zoom&&byId("numbers").checked){
+      ctx.font="bold 16px Arial";
+      ctx.strokeStyle="#152322";ctx.lineWidth=3;const text=e[2].toFixed(1);ctx.strokeText(text,a[0]+8,a[1]-8);ctx.fillStyle="#fffbdc";ctx.fillText(text,a[0]+8,a[1]-8);
+    }
+  }
+}
+function renderMain(){
+  const mode=byId("base").value,which=byId("camera").value;
+  byId("fields").classList.toggle("dual",which==="dual");
+  for(const key of native){
+    byId("fig"+key).hidden=which!=="dual"&&which!==key;
+    const c=byId(key),ctx=c.getContext("2d");ctx.clearRect(0,0,c.width,c.height);
+    const img=mode==="full"?imageSet[key]:imageSet.raw;
+    if(!img)continue;
+    if(mode==="full")ctx.drawImage(img,current[key].source_x??current.w,0,current.w,current.h,0,0,current.w,current.h);
+    else ctx.drawImage(img,0,0,current.w,current.h);
+    if(mode!=="raw")overlays(ctx,key);
+    byId("meta_"+key).textContent=String(current.id).padStart(5,"0")+" · 全局 "+current[key].global_n+" · SIFT "+current[key].sift_n;
+  }
+}
+function renderZoom(){
+  const p=selected, point=p?origin(p):null;
+  const k=byId("window").value*1, scale=480/k, h=225/scale;
+  for(const key of ["raw",...native]){
+    const ctx=byId("zoom"+key).getContext("2d");
+    ctx.clearRect(0,0,480,225);
+    if(!point||!imageSet.raw)continue;
+    const x0=Math.max(0,Math.min(current.w-k,point[0]-k/2)), y0=Math.max(0,Math.min(current.h-h,point[1]-h/2));
+    ctx.save();ctx.imageSmoothingEnabled=false;ctx.scale(scale,scale);ctx.translate(-x0,-y0);
+    ctx.drawImage(imageSet.raw,0,0);
+    if(key!=="raw")overlays(ctx,key,true);
+    ctx.restore();
+    const x=(point[0]-x0)*scale,y=(point[1]-y0)*scale;
+    for(const [a,b] of [[[x,0],[x,8]],[[x,217],[x,225]],[[0,y],[8,y]],[[472,y],[480,y]]]){line(ctx,a,b,"#11251c",3);line(ctx,a,b,"#fff8d5",1);}
+  }
+  function annotation(key){
+    const end=p&&endpoint(p,key);
+    if(!end)return "";
+    const edge=(end[0]<0||end[0]>=current.w||end[1]<0||end[1]>=current.h)?"（最近点在画外）":"";
+    const tip=byId("source").value==="sample"&&p[key+"_endpoint"]?"（最近点在线段端点）":"";
+    return fmt(end[2])+" px"+tip+edge;
+  }
+  byId("pointStatus").textContent=p ? nameOf(p.label)+" #"+p.id+"　("+fmt(point[0])+", "+fmt(point[1])+") px　旧 "+annotation("v2")+"　新 "+annotation("normal") : "当前范围没有可比较的测量点。";
+}
+function tableCell(tr,value,action){
+  const td=document.createElement("td");
+  if(action){const b=document.createElement("button");b.textContent=value;b.onclick=action;td.appendChild(b);}else td.textContent=value;
+  tr.appendChild(td);
+}
+function tables(){
+  const marks=byId("byMark"), pts=byId("pointRows");marks.replaceChildren();pts.replaceChildren();
+  for(const label of Object.keys(current.paths)){
+    const entries=current.points.filter(p=>p.label===label&&available(p));
+    const a=entries.map(p=>endpoint(p,"v2")[2]), b=entries.map(p=>endpoint(p,"normal")[2]);
+    const avg=x=>x.length?x.reduce((v,n)=>v+n,0)/x.length:null;
+    const tr=document.createElement("tr");tr.classList.toggle("active",label===byId("label").value);
+    tableCell(tr,nameOf(label),()=>{byId("label").value=label;changeScope();});tableCell(tr,entries.length);
+    tableCell(tr,fmt(avg(a)));tableCell(tr,fmt(avg(b)));tableCell(tr,fmt(b.length?Math.max(...b):null));marks.appendChild(tr);
+  }
+  const rows=activeRows().slice().sort((a,b)=>(endpoint(b,"normal")?.[2]??-1)-(endpoint(a,"normal")?.[2]??-1));
+  for(const p of rows){
+    const tr=document.createElement("tr"),a=endpoint(p,"v2")?.[2], b=endpoint(p,"normal")?.[2];
+    tr.classList.toggle("active",p===selected);tableCell(tr,nameOf(p.label)+" #"+p.id,available(p)?()=>{selected=p;draw();}:null);
+    tableCell(tr,fmt(a));tableCell(tr,fmt(b));tableCell(tr,delta(a,b));
+    tableCell(tr,p.status==="supported"?"已确认":"未确认");pts.appendChild(tr);
+  }
+}
+function draw(){
+  renderMain();renderZoom();tables();
+  const count=activeRows().filter(available).length;
+  byId("status").textContent="本帧有 "+current.points.length+" 个直线拟合采样点。当前范围可比较 "+count+" 个位置。";
+}
+function changeScope(){selected=maximum();draw();}
+async function load(){
+  const version=++generation;
+  const args={raw:current.raw},which=byId("camera").value;
+  if(byId("base").value==="full")for(const key of native)if(which==="dual"||which===key)args[key]=current[key][byId("sift").checked?"full":"full_no_sift"];
+  imageSet={};draw();
+  try{
+    const list=await Promise.all(Object.entries(args).map(async([k,url])=>[k,await getImage(url)]));
+    if(version!==generation)return;
+    imageSet=Object.fromEntries(list);draw();
+  }catch(e){if(version===generation)byId("status").textContent=e.message;}
+}
+function selectFrame(fid, requested=null){
+  current=frames.find(f=>f.id===Number(fid))??frames[0];
+  byId("frame").value=String(current.id);byId("label").replaceChildren(new Option("全部直线",""));
+  for(const label of Object.keys(current.paths))byId("label").add(new Option(nameOf(label)+" · "+label,label));
+  byId("normalStandard").href=current.normal.standard;byId("v2Standard").href=current.v2.standard;
+  byId("staticFrame").href=current.full_image_url??("full_frames/"+String(current.id).padStart(5,"0")+".jpg");
+  byId("siftPairs").href=current.sift_pairs_url??current.normal.standard.replace("index.html?","sift_pairs.html?");
+  const i=frames.indexOf(current);byId("prev").disabled=i===0;byId("next").disabled=i===frames.length-1;
+  if(requested&&requested.get("source")==="paint")byId("source").value="paint";
+  if(requested&&current.paths[requested.get("marking")])byId("label").value=requested.get("marking");
+  selected=maximum();
+  if(requested&&requested.has("point")&&requested.has("marking")){
+    const candidate=activeRows().find(p=>p.id===Number(requested.get("point"))&&available(p));
+    if(candidate)selected=candidate;
+  }
+  const h=new URLSearchParams();h.set("frame",current.id);
+  if(byId("label").value)h.set("marking",byId("label").value);
+  if(selected&&byId("label").value)h.set("point",selected.id);
+  if(byId("source").value==="paint")h.set("source","paint");
+  try{history.replaceState(null,"","#"+h);}catch(e){/* Read-only previews may restrict URL updates. */}
+  load();
+}
+for(const f of frames)byId("frame").add(new Option(String(f.id).padStart(5,"0"),String(f.id)));
+byId("frame").onchange=()=>selectFrame(byId("frame").value);
+for(const b of document.querySelectorAll("[data-fid]"))b.onclick=()=>selectFrame(b.dataset.fid);
+byId("prev").onclick=()=>selectFrame(frames[frames.indexOf(current)-1].id);
+byId("next").onclick=()=>selectFrame(frames[frames.indexOf(current)+1].id);
+for(const id of ["base","camera","sift"])byId(id).onchange=load;
+for(const id of ["label","source"])byId(id).onchange=changeScope;
+for(const id of ["projection","vectors","numbers","window"])byId(id).onchange=draw;
+byId("worst").onclick=changeScope;
+for(const key of native)byId(key).onclick=e=>{
+  const box=e.currentTarget.getBoundingClientRect(),x=(e.clientX-box.left)*current.w/box.width,y=(e.clientY-box.top)*current.h/box.height;
+  const rows=activeRows().filter(available),dist=p=>Math.hypot(origin(p)[0]-x,origin(p)[1]-y);
+  if(rows.length){selected=rows.sort((a,b)=>dist(a)-dist(b))[0];draw();}
+};
+const query=new URLSearchParams(location.search), hash=new URLSearchParams(location.hash.slice(1));
+const requested=hash.has("frame")?hash:query;
+selectFrame(requested.get("frame")||151438,requested);
+</script></main></body></html>

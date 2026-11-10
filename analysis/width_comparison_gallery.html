@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>52 帧球场宽度对照 · 68 m 与 65.5 m</title>
+<style>
+:root{color-scheme:light;--ink:#192823;--muted:#53665e;--rule:#cbd4ce;--green:#245641;--pale:#e7efe6;
+  background:#f7f8f4;color:var(--ink);font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+*{box-sizing:border-box}body{margin:0}main{max-width:1780px;margin:auto;padding:24px clamp(14px,3vw,48px) 36px}
+header,.controls,.quick,.navframes,.view,.actions,.section-head,.legend,.counts,footer{display:flex;align-items:center;flex-wrap:wrap}
+header,.controls,.section-head{justify-content:space-between;gap:10px 20px}h1,h2,p,figure{margin:0}
+h1{font-size:clamp(1.55rem,2.4vw,2.45rem);letter-spacing:-.045em;font-weight:750;line-height:1.24}
+h2{font-size:1.18rem;letter-spacing:-.02em}.intro,.note,figcaption,footer,.quick-label,.position{color:var(--muted);font-size:.88rem;line-height:1.6}
+.intro{margin:6px 0 16px}.breadcrumb{font-size:.87rem}a{color:var(--green);text-underline-offset:.2em}
+a:hover{text-decoration-thickness:2px}button,select,.toggle,.seg label{font:inherit;cursor:pointer}button,select{
+  border:1px solid var(--rule);background:#fff;color:var(--ink);border-radius:4px;padding:5px 12px;min-height:35px}
+button:hover:not(:disabled),select:hover{border-color:var(--green)}button:disabled{opacity:.45;cursor:default}
+a:focus-visible,select:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #1b78af;outline-offset:3px}
+.controls{border-top:1px solid var(--rule);padding:13px 0 6px}.navframes,.view,.actions{gap:8px 12px}
+.navframes label,.toggle,.seg label{display:inline-flex;align-items:center;gap:6px;font-size:.88rem}
+.navframes select,.position,.quick a,td,strong,.counts b{font-variant-numeric:tabular-nums}.position{min-width:4.2em}
+.seg{display:inline-flex;align-items:center;border:1px solid #abb9af;border-radius:5px;overflow:hidden}
+.seg label{position:relative;margin:0;padding:7px 12px;line-height:1.32;background:white}
+.seg label:has(:checked){color:white;background:var(--green)}.seg input{opacity:0;position:absolute;width:1px;height:1px}
+.seg label:focus-within{outline:3px solid #299ed4;outline-offset:-3px}.toggle{color:var(--ink)}
+.toggle input{height:16px;width:16px;accent-color:var(--green)}.quick{gap:5px 7px;margin:4px 0 14px}
+.quick-label{margin-right:4px}.quick a{font-size:.8rem;text-decoration:none;border:1px solid var(--rule);border-radius:4px;padding:3px 8px}
+.quick a[aria-current]{background:var(--green);color:white;border-color:var(--green)}.quick a:hover{border-color:var(--green)}
+.stage{border:1px solid #2a3932;background:#131d18;border-radius:5px;overflow:hidden;color:white}
+.widths{display:grid;grid-template-columns:1fr 1fr;background:#24342a}.widths div{display:flex;justify-content:space-between;align-items:baseline;
+  padding:6px clamp(6px,1.2vw,18px);gap:4px}.widths div+div{border-left:1px solid #5b695e}.widths span{font-size:.83rem;color:#d2dbd4}
+.widths strong{font-size:1.05rem}.widths .candidate{color:#d4efa6}.stage a{display:block;cursor:zoom-in}
+.stage img{display:block;width:100%;aspect-ratio:32/9;height:auto;object-fit:contain}.actions{justify-content:space-between;margin:6px 0}
+.file-links{display:flex;flex-wrap:wrap;gap:6px 16px}.file-links a,footer a,.section-head a{font-size:.86rem}
+.legend{margin:8px 0 0;padding:0;list-style:none;gap:7px 18px;font-size:.82rem;color:#3d5047}
+.legend li{display:flex;align-items:center;gap:7px}.symbol{display:inline-block;flex:none;width:10px;height:10px}
+.pitch{height:3px;width:18px;background:#d141bc}.guide{height:0;width:18px;border-top:2px dashed #8ea7ba}.straight{border:2px solid #da7b10;border-radius:50%}
+.arc{border:2px solid #009da8;transform:rotate(45deg)}.global{border-radius:50%;background:#f9de1b;border:1px solid #9a8610}
+.projected{border:2px solid #169b45;border-radius:50%}.sift{font:900 18px/10px Arial,sans-serif;color:#1687d8;width:12px}
+section.panel{border-top:1px solid var(--rule);padding:15px 0 4px;margin-top:18px}.section-head{margin:0 0 8px}
+.metric{font-size:.92rem;color:var(--green);font-variant-numeric:tabular-nums}.metric strong{font-size:1.05rem}
+.focus-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);align-items:start;gap:16px;margin-top:10px}
+.crop{display:block;cursor:zoom-in}.crop img{display:block;width:100%;height:auto;border:1px solid var(--rule);border-radius:4px}
+.scroll{overflow:auto}table{width:100%;border-collapse:collapse;font-size:.85rem;line-height:1.48}
+th,td{padding:6px 9px;border-bottom:1px solid #dbe2dc;text-align:left;vertical-align:top}
+thead th{font-weight:650;color:#334b3f;background:#e8ede7}tbody th{font-weight:500}
+.sites th,.sites td{white-space:nowrap;text-align:right}.sites th:first-child,.sites td:first-child{text-align:left}
+.sites .secondary{border-top:2px solid #b5c3b6}.sites .secondary th{color:var(--muted)}
+.focus-grid .note{margin-top:6px}.counts{gap:5px 22px;color:#35483e;font-size:.9rem}
+.counts b{font-size:1.02rem;color:var(--ink)}.marks{display:flex;gap:4px 16px;flex-wrap:wrap;margin:8px 0 0;padding:0;list-style:none;font-size:.86rem}
+.marks li{padding-left:8px;border-left:2px solid #d0dacf}.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px}
+.params{font-size:.85rem}.params td{overflow-wrap:anywhere;white-space:pre-line}
+.params tr>*:first-child{width:31%}.params tr>*:nth-child(2),.params tr>*:nth-child(3){width:34.5%}
+.camera{max-width:1180px}.more{margin-top:10px;font-size:.85rem}.more summary{cursor:pointer;display:inline list-item;color:var(--green)}
+footer{border-top:1px solid var(--rule);margin-top:20px;padding-top:12px;gap:6px 18px}footer span{font-weight:600}
+[hidden]{display:none!important}@media(max-width:800px){main{padding-top:15px}.focus-grid,.split{grid-template-columns:1fr;gap:12px}
+  .view{gap:8px}.widths div{padding:5px 8px}.widths span{font-size:.72rem}.quick{gap:4px}.legend{gap:6px 12px}}
+</style>
+</head>
+<body><main>
+<header><h1>52 帧球场宽度对照</h1><a class="breadcrumb" href="../index.html">39934 诊断报告 ↗</a></header>
+<p class="intro">同一批原图与观测，分别按 68 m 和 65.5 m 模板全量拟合。场长 105 m，两侧边线对称移动，每组重新估计共享机位和逐帧相机。</p>
+<noscript>请启用 JavaScript 浏览逐帧对照。</noscript>
+<nav class="controls" aria-label="帧和画面设置">
+  <div class="navframes"><button id="prev" type="button" aria-label="上一帧">←</button>
+    <label>帧号 <select id="picker"></select></label>
+    <button id="next" type="button" aria-label="下一帧">→</button>
+    <span class="position" id="position" aria-live="polite"></span></div>
+  <div class="view"><div class="seg" role="group" aria-label="图像坐标系">
+    <label><input type="radio" name="view" value="distorted" checked>原始画面</label>
+    <label><input type="radio" name="view" value="undistorted">去畸变画面</label></div>
+    <label class="toggle"><input type="checkbox" id="sift" autocomplete="off" checked>显示 SIFT 匹配点</label></div>
+</nav>
+<nav class="quick" id="quick" aria-label="近侧白漆重点帧"><span class="quick-label">近侧白漆重点帧</span></nav>
+<figure>
+  <div class="stage"><div class="widths">
+    <div><strong>68 m</strong><span>基线模板</span></div>
+    <div><strong class="candidate">65.5 m</strong><span>窄场模板</span></div></div>
+    <a id="full" target="_blank" rel="noopener"><img id="preview" width="3840" height="1080" alt=""></a></div>
+  <div class="actions"><figcaption id="caption"></figcaption><div class="file-links">
+    <a id="actual" target="_blank" rel="noopener">查看无叠加原图 ↗</a><a id="full-text" target="_blank" rel="noopener">打开放大全图 ↗</a></div></div>
+  <ul class="legend" aria-label="图例">
+    <li><i class="symbol pitch"></i>球场投影</li><li><i class="symbol global"></i>全局点观测</li>
+    <li><i class="symbol projected"></i>全局点投影</li><li><i class="symbol straight"></i>直线采样</li>
+    <li><i class="symbol arc"></i>中圈采样</li><li id="sift-legend"><span class="symbol sift" aria-hidden="true">+</span>SIFT 匹配点</li>
+    <li><i class="symbol guide"></i>场外参考线（远侧边线外 2、4、6 m，未参与拟合）</li></ul>
+</figure>
+<section id="focus" class="panel" hidden aria-labelledby="focus-title">
+  <div class="section-head"><h2 id="focus-title">近侧白漆局部</h2><div class="metric" id="focus-metric"></div></div>
+  <div class="focus-grid"><a id="crop" class="crop" target="_blank" rel="noopener"><img id="crop-image" alt="" loading="lazy"></a>
+    <div><div class="scroll"><table class="sites" aria-label="漆心到最近投影的像素偏差">
+      <thead><tr><th rowspan="2">原图漆心 (x, y)</th><th colspan="2">68 m</th><th colspan="2">65.5 m</th></tr>
+      <tr><th>Δy</th><th>距离</th><th>Δy</th><th>距离</th></tr></thead><tbody id="sites"></tbody></table></div>
+      <p class="note">单位为原图像素。Δy 为最近投影点的 y 减去漆心 y，正值表示投影在漆心下方。距离是漆心到投影的最短距离。</p>
+      <p class="note" id="site-context"></p><p class="note" id="motion"></p></div></div>
+  <p class="note" id="focus-summary"></p>
+  <div class="file-links"><a href="focus/signed_offsets.png" target="_blank" rel="noopener">九帧投影上下偏差图 ↗</a><a href="eight_frames/per_frame.csv">八帧逐帧读数</a>
+    <a href="eight_frames/per_site.csv">十五处漆心读数</a><a href="eight_frames/index.html">八帧分析</a></div>
+</section>
+<section class="panel" aria-labelledby="obs-title">
+  <div class="section-head"><h2 id="obs-title">本帧求解观测</h2><div class="file-links">
+    <a id="straight-review" target="_blank" rel="noopener">逐点查看直线误差 ↗</a>
+    <a id="pairs" target="_blank" rel="noopener">查看本帧 SIFT 对应 ↗</a></div></div>
+  <div class="counts"><span>全局点 <b id="nglobal"></b></span><span>直线采样 <b id="nstraight"></b></span>
+    <span>中圈采样 <b id="narc"></b></span><span>SIFT 去重像素 <b id="nunique"></b></span>
+    <span>SIFT 帧对端点累计 <b id="nobs"></b></span></div>
+  <p class="note" id="global-metric"></p><ul class="marks" id="markings" aria-label="各标线采样点数"></ul>
+</section>
+<section class="panel camera" aria-labelledby="camera-title"><div class="section-head">
+  <h2 id="camera-title">本帧相机参数</h2><a href="camera_parameters.txt" target="_blank" rel="noopener">52 帧相机文本 ↗</a></div>
+  <div class="scroll"><table class="params"><thead><tr><th>参数</th><th>68 m</th><th>65.5 m</th></tr></thead><tbody id="cameras"></tbody></table></div>
+  <details class="more"><summary>内参矩阵与世界到相机变换</summary>
+    <div class="scroll"><table class="params"><thead><tr><th>矩阵</th><th>68 m</th><th>65.5 m</th></tr></thead><tbody id="matrices"></tbody></table></div></details>
+</section>
+<footer><span>观测数据</span><a href="global_observations.csv">全局点及投影</a>
+  <a href="line_observations.csv">直线与中圈采样</a><a id="sift-csv">SIFT 匹配坐标</a>
+  <a href="frames.json">帧清单</a><a href="focus/focus.json">重点帧漆心读数</a></footer>
+<script type="application/json" id="data">__WIDTH_GALLERY_DATA__</script>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const {frames, focus, focus_ids, steps, sift_csv} = JSON.parse(byId("data").textContent);
+const byFrame = new Map(frames.map((row, i) => [Number(row.frame_id), i]));
+const paints = new Map(focus.map(row => [Number(row.frame_id), row]));
+const label = id => String(id).padStart(5, "0");
+const fixed = (x, digits = 2) => Number.isFinite(x) ? x.toFixed(digits) : "—";
+const signed = x => Number.isFinite(x) ? (x >= 0 ? "+" : "−") + Math.abs(x).toFixed(2) : "—";
+const coefficient = x => Number.isFinite(x) ? String(Number(x.toPrecision(8))) : "—";
+const t = (id, value) => { byId(id).textContent = value; };
+let index = 0;
+
+function requestedFrame() {
+  const hash = location.hash.slice(1);
+  const value = /^\d+$/.test(hash) ? hash : new URLSearchParams(hash).get("frame");
+  const id = Number(value ?? new URLSearchParams(location.search).get("frame"));
+  return byFrame.has(id) ? id : 39934;
+}
+function go(id) {
+  if (!byFrame.has(Number(id))) return;
+  location.hash = "frame=" + Number(id);
+}
+function appendRow(body, values) {
+  const row = body.insertRow();
+  for (const [i, value] of values.entries()) {
+    const cell = document.createElement(i === 0 ? "th" : "td");
+    if (i === 0) cell.scope = "row";
+    cell.textContent = value;
+    row.append(cell);
+  }
+  return row;
+}
+function cameraTable(left, right) {
+  const body = byId("cameras"), matrices = byId("matrices");
+  body.replaceChildren();
+  matrices.replaceChildren();
+  const row = (name, getter, fmt) => appendRow(body, [name, ...[left, right].map(c => fmt(getter(c)))]);
+  const xyz = values => values.map(x => fixed(x, 4)).join(", ");
+  const fields = [["水平转角 pan (°)", "pan_deg"], ["俯仰角 tilt (°)", "tilt_deg"],
+    ["垂直视场角 fovy (°)", "fovy_deg"], ["焦距 (px)", "focal_px"]];
+  for (const [name, key] of fields) row(name, c => c[key], n => fixed(n, 4));
+  row("共享机位 X, Y, Z (m)", c => c.tripod.slice(0, 3), xyz);
+  if ([left, right].some(c => c.tripod.length >= 4))
+    row("共享横滚角 roll (°)", c => c.tripod[3], n => fixed(n, 5));
+  if ([left, right].some(c => c.tripod.length >= 5))
+    row("光轴偏移 (m)", c => c.tripod[4], n => fixed(n, 5));
+  row("本帧畸变系数", c => c.dist_coeffs, v => v.map(coefficient).join(", ") || "—");
+  const n = Math.max(left.distort_poly.length, right.distort_poly.length);
+  for (let j = 0; j < n; j++)
+    row("共享 k" + (j+1) + "(f/H) 系数（降幂）", c => c.distort_poly[j] || [], v => v.map(coefficient).join(", ") || "—");
+  for (const [name, key] of [["内参 K", "K"], ["世界到相机 w2c", "w2c"]]) {
+    const fmt = c => (c[key] || []).map(values => values.map(x => fixed(x, 5)).join("   ")).join("\n") || "—";
+    appendRow(matrices, [name, fmt(left), fmt(right)]);
+  }
+}
+function paintTable(f) {
+  const p = paints.get(Number(f.frame_id));
+  byId("focus").hidden = !p;
+  if (!p) return;
+  const name = label(f.frame_id);
+  const src = "focus/" + name + "_paint.png";
+  byId("crop").href = src;
+  byId("crop-image").src = src;
+  byId("crop-image").alt = name + " 帧相同原图漆心与两种场宽的近侧边线投影";
+  t("focus-title", name + " · 近侧白漆局部");
+  const metric = byId("focus-metric"), strong = document.createElement("strong");
+  strong.textContent = fixed(p.before_mean_px) + " → " + fixed(p.after_mean_px) + " px";
+  metric.replaceChildren(p.primary_n + " 处平均距离　", strong);
+  const sites = byId("sites");
+  sites.replaceChildren();
+  const sortedSites = [...p.sites].sort((a, b) => Number(a.group === "new_station") - Number(b.group === "new_station") || a.x - b.x);
+  for (const s of sortedSites) {
+    const extra = s.group === "new_station";
+    const row = appendRow(sites, [(extra ? "新增 " : "") + fixed(s.x, 1) + ", " + fixed(s.y, 1),
+      signed(s.before_dy_px), fixed(s.before_error_px), signed(s.after_dy_px), fixed(s.after_error_px)]);
+    if (extra) row.className = "secondary";
+  }
+  t("site-context", Number(f.frame_id) === 39934 ?
+    "平均值使用三处既有漆心。x = 648 是另取的截线，单列显示。" :
+    "这些站点由原有 LSD 采样位置引导，再从原图读取漆心。这八帧的近侧边线可以参与全量拟合。");
+  const [template, camera, combined] = steps[f.frame_id];
+  const shift = value => (value < 0 ? "上移 " : "下移 ") + fixed(Math.abs(value)) + " px";
+  t("motion", "固定 68 m 相机，仅将近侧边线向场内移 1.25 m，最近投影点平均" + shift(template) +
+    "。再换用 65.5 m 重估相机，投影" + shift(camera) + "，合计" + shift(combined) + "。");
+}
+const markingNames = {
+  "Middle circle":"中圈", "Middle line":"中线", "Side line bottom":"近侧边线", "Side line top":"远侧边线",
+  "Side line left":"左球门线", "Side line right":"右球门线",
+  "Big rect. left main":"左禁区前沿", "Big rect. right main":"右禁区前沿", "Big rect. left bottom":"左禁区近边",
+  "Big rect. right bottom":"右禁区近边", "Big rect. left top":"左禁区远边", "Big rect. right top":"右禁区远边",
+  "Small rect. left main":"左球门区前沿", "Small rect. right main":"右球门区前沿",
+  "Small rect. left bottom":"左球门区近边", "Small rect. right bottom":"右球门区近边",
+  "Small rect. left top":"左球门区远边", "Small rect. right top":"右球门区远边",
+  "Circle left":"左罚球弧", "Circle right":"右罚球弧"
+};
+function draw() {
+  index = byFrame.get(requestedFrame());
+  const f = frames[index], id = Number(f.frame_id), name = label(id);
+  const mode = document.querySelector("input[name=view]:checked").value;
+  const modeLabel = mode === "distorted" ? "原始画面" : "按各自相机去畸变";
+  const sift = byId("sift").checked, url = f[mode + (sift ? "" : "_no_sift")];
+  byId("picker").value = String(id);
+  byId("prev").disabled = index === 0;
+  byId("next").disabled = index === frames.length - 1;
+  t("position", (index + 1) + " / " + frames.length);
+  for (const a of byId("quick").querySelectorAll("a")) {
+    if (Number(a.dataset.frame) === id) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current");
+  }
+  byId("full").href = byId("full-text").href = url;
+  byId("preview").src = url;
+  byId("preview").alt = name + " 帧" + modeLabel + "，左为 68 m 模板，右为 65.5 m 模板";
+  byId("sift-legend").hidden = !sift;
+  byId("actual").hidden = !f.original;
+  if (f.original) byId("actual").href = f.original;
+  t("caption", name + " · " + modeLabel + " · 每侧 1920 × 1080 px。可用键盘左右键切换帧。");
+  t("nglobal", f.global_count); t("nstraight", f.straight); t("narc", f.arc);
+  t("nunique", f.sift_unique); t("nobs", f.sift_observations);
+  t("global-metric", "全局点平均重投影误差（原图）　68 m：" + fixed(f.before_px) + " px　·　65.5 m：" + fixed(f.after_px) + " px");
+  const marks = byId("markings"); marks.replaceChildren();
+  for (const [key, count] of Object.entries(f.markings)) {
+    const li = document.createElement("li");
+    li.textContent = (markingNames[key] || key) + " " + count;
+    li.title = key; marks.append(li);
+  }
+  byId("pairs").hidden = !f.pair_view;
+  if (f.pair_view) byId("pairs").href = f.pair_view; else byId("pairs").removeAttribute("href");
+  byId("straight-review").href = "straight_review/index.html?frame=" + id;
+  cameraTable(f.camera_info.before, f.camera_info.after);
+  paintTable(f);
+}
+for (const f of frames) byId("picker").add(new Option(label(f.frame_id), String(f.frame_id)));
+for (const id of focus_ids) {
+  const a = document.createElement("a"); a.href = "#frame=" + id; a.dataset.frame = id; a.textContent = label(id); byId("quick").append(a);
+}
+byId("sift-csv").href = sift_csv;
+const strict = focus_ids.filter(id => id !== 39934).map(id => paints.get(id));
+const groupText = rows => rows.map(row => label(row.frame_id)).join("、");
+const better = strict.filter(p => p.after_mean_px < p.before_mean_px);
+const worse = strict.filter(p => p.after_mean_px > p.before_mean_px);
+t("focus-summary", "其余八帧按每帧平均距离比较。窄场模板使 " + groupText(better) + " 更贴近漆心，" + groupText(worse) + " 偏差增大。");
+byId("prev").onclick = () => { if (index > 0) go(frames[index - 1].frame_id); };
+byId("next").onclick = () => { if (index + 1 < frames.length) go(frames[index + 1].frame_id); };
+byId("picker").onchange = event => go(event.target.value);
+byId("sift").checked = true;
+byId("sift").onchange = draw;
+for (const input of document.querySelectorAll("input[name=view]")) input.onchange = draw;
+document.addEventListener("keydown", event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      event.target.closest?.("select,input,textarea,[contenteditable=true]")) return;
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    const target = index + (event.key === "ArrowLeft" ? -1 : 1);
+    if (frames[target]) { event.preventDefault(); go(frames[target].frame_id); }
+  }
+});
+window.addEventListener("hashchange", draw);
+draw();
+</script></main></body></html>

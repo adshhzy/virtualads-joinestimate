@@ -1,0 +1,110 @@
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from scipy.optimize._numdiff import approx_derivative
+from scipy.sparse import csr_matrix, hstack
+
+import utils
+from analysis.partial_numeric_jacobian import PartialNumericJacobian
+from analysis.solver_benchmark import OfflineProblem
+from shared_pitch_width import WidthGeometry
+
+
+class PartialJacobianTests(unittest.TestCase):
+    def setUp(self):
+        cameras = np.array([[.32, -.20, 1.8], [.35, -.16, 1.83], [.36, -.2, 1.79]])
+        tripod = np.array([.2, 92.5, -18.9, 1.2])
+        lens = np.array([[.02]])
+        xyz = np.array([[0., -34., 0.], [0., 9.15, 0.], [-36., 20.16, 0.]])
+        pix = [utils.project(xyz, *utils.parse_params([1080, 1920], row, tripod, lens))
+               for row in cameras]
+        nominal = np.array([[-52.5, 34., 0.], [52.5, 34., 0.]])
+        marking = {'3d_line': nominal, '2d_pts': pix[0][:2]}
+        # The unsorted edges share endpoints across frames; an empty marking
+        # and an unobserved global frame must preserve every later row offset.
+        graph = {(2, 1): (pix[2], pix[1]), (0, 1): (pix[0], pix[1])}
+        coords = [xyz, xyz[:0], xyz]
+        ids = np.array([1, 51, 24])
+        kw = dict(camera_params_init=cameras, tripod_params_init=tripod, distort_params_init=lens,
+                  resolution=[1080, 1920], update_camera_params=True,
+                  update_tripod_params=True, update_distort_params=True,
+                  loc_matching_dict=graph, paired_lines_lst=[{'Side line bottom': marking}, {}, {}],
+                  gb_matching_dict=dict(pts3d=coords, pts2d=[pix[0], pix[1][:0], pix[2]],
+                                        kpidx=[ids, ids[:0], ids]),
+                  max_nfev=20, online=False, verbose=0)
+        self.problem = OfflineProblem(dict(estimate_kwargs=kw, frame_ids=[11, 6, 22]))
+        self.geometry = WidthGeometry(self.problem, 103., joint_length=True)
+        self.x = np.r_[self.problem.x0, 66.5, 103.]
+        self.pattern = hstack((self.problem.pattern, csr_matrix(self.geometry.width_rows[:, None]),
+                              csr_matrix(self.geometry.length_rows[:, None])), format='csr')
+        low, high = np.full(len(self.x), -np.inf), np.full(len(self.x), np.inf)
+        low[-2:], high[-2:] = [60., 90.], [75., 120.]
+        self.bounds = low, high
+        self.scales = np.linspace(.1, 2.5, len(self.problem.labels))
+        self.partial = PartialNumericJacobian(self.problem, self.pattern, self.scales,
+                                              self.bounds, self.unpack)
+
+    def unpack(self, x):
+        self.geometry.set_dimensions(x[-2], x[-1])
+        return x[:-2]
+
+    def objective(self, x):
+        return self.problem.residual(self.unpack(x)) * self.scales
+
+    def assert_matches_full(self, point):
+        initial = self.objective(point)
+        expected = approx_derivative(self.objective, point, method='2-point', f0=initial,
+                                     bounds=self.bounds, sparsity=self.pattern).tocsr()
+        result = self.partial(point).tocsr()
+        np.testing.assert_array_equal(result.indptr, expected.indptr)
+        np.testing.assert_array_equal(result.indices, expected.indices)
+        np.testing.assert_array_equal(result.data, expected.data)
+        self.assertEqual(self.geometry.width, point[-2])
+        self.assertEqual(self.geometry.length_m, point[-1])
+        np.testing.assert_array_equal(self.partial.objective(point), initial)
+
+    def test_weighted_rows_and_base_changes_near_bounds(self):
+        self.assert_matches_full(self.x)
+        upper = self.x.copy()
+        upper[1] += .002
+        upper[-2:] = [np.nextafter(75., 70.), np.nextafter(90., 100.)]
+        self.assert_matches_full(upper)
+        self.assert_matches_full(self.x)
+
+    def test_mixed_precision_graph_keeps_per_edge_fallback_in_subsets(self):
+        graph = self.problem.kwargs['loc_matching_dict'].copy()
+        graph[(2, 1)] = tuple(points.astype(np.float32) for points in graph[(2, 1)])
+        self.problem.kwargs['loc_matching_dict'] = graph
+        self.problem.sift_batch = utils.prepare_sift_batch(graph)
+        self.assertIsNone(self.problem.sift_batch)
+        # A singleton column group affecting frame 0 will select only its
+        # float64 edge. It must still use the full graph's per-edge arithmetic.
+        with patch('analysis.partial_numeric_jacobian.group_columns', return_value=np.arange(len(self.x))), \
+                patch.object(utils, 'prepare_sift_batch', side_effect=AssertionError('Unexpected subset batching')):
+            self.partial = PartialNumericJacobian(self.problem, self.pattern, self.scales,
+                                                  self.bounds, self.unpack)
+        self.assert_matches_full(self.x)
+
+    def test_restores_geometry_after_failed_trial(self):
+        base = self.partial.objective(self.x)
+        points = self.geometry.global_points.copy()
+        lines = self.geometry.lines.copy()
+        original = self.partial.unpack
+
+        def fail_after_geometry_change(trial):
+            value = original(trial)
+            if np.any(trial[-2:] != self.x[-2:]):
+                raise ArithmeticError('trial reached changed dimensions')
+            return value
+
+        with patch.object(self.partial, 'unpack', fail_after_geometry_change):
+            with self.assertRaises(ArithmeticError):
+                self.partial(self.x)
+        np.testing.assert_array_equal(self.geometry.global_points, points)
+        np.testing.assert_array_equal(self.geometry.lines, lines)
+        np.testing.assert_array_equal(self.partial.objective(self.x), base)
+
+
+if __name__ == '__main__':
+    unittest.main()

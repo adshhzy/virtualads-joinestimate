@@ -1,0 +1,51 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>部分重叠帧匹配与联合估计 · 52 帧</title>
+<style>
+:root{font-family:"Microsoft YaHei UI",system-ui,sans-serif;color:#193b31;background:#f5f7f3}
+main{max-width:1640px;margin:auto;padding:16px clamp(12px,3vw,42px) 40px}
+h1{font-size:clamp(23px,3vw,34px);margin:.35em 0}p{line-height:1.6;margin:8px 0}
+nav,.links{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:8px 0}
+button,select{font:inherit;padding:5px 9px;background:white;border:1px solid #9caea3;border-radius:4px;color:inherit}
+button{cursor:pointer}button:disabled{opacity:.5}a{color:#205f56}img{width:100%;height:auto;display:block}
+figure{margin:8px 0}figcaption{padding:5px 0;font-variant-numeric:tabular-nums}.bar{border-block:1px solid #c9d4cc}
+</style></head><body><main>
+<h1>部分重叠帧匹配与联合估计</h1><p id="models"></p>
+<nav class="bar"><button id="prev">上一帧</button><label>帧号 <select id="frame"></select></label>
+<button id="next">下一帧</button><label>画面 <select id="view"><option value="distorted">带畸变原图</option><option value="undistorted">去畸变</option></select></label>
+<label><input type="checkbox" id="sift" checked> 显示实际 SIFT 匹配点</label>
+<button data-f="39934">39934</button><button data-f="52006">52006</button><button data-f="52038">52038</button>
+<button data-f="52055">52055</button><button data-f="52104">52104</button>
+<a id="coverage" href="coverage/index.html">查看原图 SIFT 覆盖（原匹配 / 空间新图 / 混合）</a></nav>
+<p>蓝色十字为原有 SIFT 端点，金色十字为仅来自新增匹配的端点。黄色与绿色圆点为全局观测与投影，橙圈和青色菱形分别为直线及中圈约束点。紫线为场地投影，蓝灰虚线为场外参考。</p>
+<figure><a id="native"><img id="pair" alt="两组相机在同一画面的完整投影"></a><figcaption id="counts"></figcaption></figure>
+<div class="links"><a id="leftpairs">原 SIFT 帧对</a><a id="rightpairs">混合 SIFT 帧对</a><a href="match_weights.csv">每个匹配的权重</a><a id="report" href="../index.html">实验结果</a></div></main>
+<script id="frames" type="application/json">__SPATIAL_FRAMES__</script><script>
+const data=JSON.parse(document.getElementById("frames").textContent),frames=data.frames,el=id=>document.getElementById(id);
+let selected=0;
+for(const f of frames)el("frame").add(new Option(String(f.frame_id).padStart(5,"0"),f.frame_id));
+el("models").textContent="左侧为原 SIFT、固定 "+data.widths_m[0].toFixed(2)+" m。右侧共享场宽 "+data.widths_m[1].toFixed(3)+" m，新增匹配的残差乘 0.10，原有匹配保留原权重。点击图像可查看原生分辨率。";
+if(data.lengths_m)el("models").textContent="左侧场长 "+data.lengths_m[0].toFixed(3)+" m、场宽 "+data.widths_m[0].toFixed(3)+" m。右侧场长 "+data.lengths_m[1].toFixed(3)+" m、场宽 "+data.widths_m[1].toFixed(3)+" m。点击图像可查看原生分辨率。";
+if(data.compare_dimensions){
+  document.title=document.querySelector("h1").textContent="固定场长与共享长宽 · 52 帧";
+  el("models").textContent+=" 两侧使用相同的全局观测、白线漆心、SIFT 匹配和权重。";
+  el("coverage").hidden=el("leftpairs").hidden=true;
+  el("rightpairs").textContent="查看两组共用的 SIFT 帧对";
+  el("report").href="../report.md";
+  if(data.model_labels){
+    document.title=document.querySelector("h1").textContent="直线约束能量对照 · 52 帧";
+    el("models").textContent+=" 左侧为地面残差，右侧为有符号一阶像素法向残差及统一权重。右侧仅标出权重大于零的直线点。";
+  }
+}
+function show(id){const idx=frames.findIndex(r=>r.frame_id===Number(id));selected=idx<0?0:idx;
+const f=frames[selected],key=el("view").value+(el("sift").checked?"":"_no_sift");
+el("frame").value=f.frame_id;el("prev").disabled=selected===0;el("next").disabled=selected===frames.length-1;
+el("pair").src=el("native").href=f[key];el("leftpairs").href="old/sift_pairs.html?frame="+f.frame_id;
+el("rightpairs").href=(data.compare_dimensions?"pairs":"new")+"/sift_pairs.html?frame="+f.frame_id;
+el("coverage").href="coverage/index.html?frame="+f.frame_id;
+el("counts").textContent="全局点 "+f.global_count+"，直线 "+f.straight+" 点，中圈 "+f.arc+" 点。SIFT 去重端点 "+f.sift.before.unique+" → "+f.sift.after.unique+"，关联帧对 "+f.sift.before.edges+" → "+f.sift.after.edges+"。";
+try{history.replaceState(null,"","#frame="+f.frame_id)}catch{}}
+for(const id of ["sift","view","frame"])el(id).onchange=()=>show(el("frame").value);
+el("prev").onclick=()=>show(frames[selected-1].frame_id);el("next").onclick=()=>show(frames[selected+1].frame_id);
+for(const b of document.querySelectorAll("[data-f]"))b.onclick=()=>show(b.dataset.f);
+show(new URLSearchParams(location.search).get("frame")??new URLSearchParams(location.hash.slice(1)).get("frame")??39934);
+</script></body></html>

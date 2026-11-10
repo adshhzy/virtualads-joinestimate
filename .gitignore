@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+.venv/
+env/
+.env
+outputs/
+results/
+*.npy
+*.npz
+*.pt
+*.pth
+*.mp4
+*.log

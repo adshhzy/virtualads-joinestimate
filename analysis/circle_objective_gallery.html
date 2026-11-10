@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>中圈约束 · 52 帧标定对照</title>
+<style>
+:root {color-scheme:light;--ink:#162c30;--muted:#52676c;--paper:#f4f6f5;--edge:#c2d0cf}
+* {box-sizing:border-box} body {margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main {max-width:1480px;margin:auto;padding:clamp(14px,2.8vw,40px)} h1 {margin:.1em 0 .5em;font-size:clamp(22px,3vw,35px)}
+nav, .legend {display:flex;gap:8px 16px;align-items:center;flex-wrap:wrap;margin:11px 0}
+button,select {font:inherit;color:var(--ink);background:white;border:1px solid var(--edge);border-radius:5px;padding:5px 10px}
+button {cursor:pointer} button:disabled {opacity:.4} button[aria-pressed=true] {background:var(--ink);color:white}
+.legend span {font-size:15px} .line {display:inline-block;width:24px;margin-right:6px;vertical-align:middle}
+.ground {border-top:3px dashed #e6871c}.normal {border-top:3px solid #18b6ba}.diamond{color:#a97800;font-weight:bold}
+img {display:block;width:100%;height:auto} figure {margin:0} figcaption {font-size:14px;color:var(--muted);margin:6px 0}
+table {border-collapse:collapse;margin:12px 0} th,td {border-bottom:1px solid var(--edge);text-align:left;padding:5px 16px 5px 0}
+h2 {font-size:19px;margin:1.2em 0 .3em} a {color:#00666c} small {color:var(--muted)}
+#focus {max-width:1120px} [hidden] {display:none!important}
+</style>
+<main>
+<h1>中圈约束的 52 帧标定对照</h1>
+<nav>
+  <button id="prev">上一帧</button><select id="frame" aria-label="选择帧"></select><button id="next">下一帧</button>
+  <span>重点帧</span>
+  <button class="focus-btn" data-fid="151438">151438</button><button class="focus-btn" data-fid="8442">08442</button>
+  <button class="focus-btn" data-fid="39934">39934</button>
+</nav>
+<nav aria-label="显示模式">
+  <button class="mode" data-mode="projection">两版投影</button>
+  <button class="mode" data-mode="points">投影和拟合采样点</button>
+  <button class="mode" data-mode="raw">原始画面</button>
+</nav>
+<div class="legend">
+  <span><i class="line ground"></i>上一版 · 地面径向距离</span>
+  <span><i class="line normal"></i>本次 · 图像法向距离</span>
+  <span id="pointlegend" hidden><b class="diamond">◇</b> 两版共同使用的白漆中心</span>
+</div>
+<figure><a id="full"><img id="image" alt="原始带畸变帧与中圈投影"></a><figcaption id="detail"></figcaption></figure>
+<h2>原图像素误差</h2>
+<table><thead><tr><th>观测</th><th>本帧数量</th><th>本帧均值 · 地面 → 法向</th><th>全部均值 · 地面 → 法向</th></tr></thead>
+<tbody id="metrics"></tbody></table>
+<small>SIFT 误差按投向本帧的方向计数。中圈这一行使用拟合采样点。</small>
+<section id="held" hidden><h2>未参与拟合的弧段</h2><a id="focuslink"><img id="focus" alt="此帧的独立弧段测量对照"></a></section>
+<p><a href="../holdout/focus_three.png">三张重点帧的留出弧段</a> · <a href="../holdout/metrics.csv">留出弧段读数</a> ·
+<a href="frame_metrics.csv">逐帧误差</a> · <a href="sift_pair_metrics.csv">逐对 SIFT 误差</a> ·
+<a href="fit_circle_points.csv">中圈拟合点</a> · <a href="metrics.json">总体均值和分位数</a> ·
+<a href="../visualization_52/index.html">相机参数、全局关键点、直线和 SIFT 图库</a></p>
+</main>
+<script>
+const frames=__FRAME_DATA__, pooled=__POOLED_DATA__;
+const get=id=>document.getElementById(id), select=get('frame');
+const label=fid=>String(fid).padStart(5,'0');
+const focusIds=new Set([151438,8442,39934]);
+const modes={projection:'projection_url',points:'points_url',raw:'raw_url'};
+let mode='projection';
+for(const f of frames)select.add(new Option(label(f.frame_id),String(f.frame_id)));
+const hash=new URLSearchParams(location.hash.slice(1));
+select.value=frames.some(f=>String(f.frame_id)===hash.get('frame'))?hash.get('frame'):'151438';
+if(Object.keys(modes).includes(hash.get('mode'))) mode=hash.get('mode');
+const pairText=(a,b)=>a==null?'—':a.toFixed(3)+' → '+b.toFixed(3)+' px';
+function show(){
+  const f=frames[select.selectedIndex], src=f[modes[mode]];
+  get('full').href=src; get('image').src=src;
+  get('pointlegend').hidden=mode!=='points';
+  get('detail').textContent='帧 '+label(f.frame_id)+'，实际中圈采样 '+f.circle_n+' 个。'+
+    (!f.ground_visible_px&&!f.normal_visible_px?'两版投影中圈均在画外。':'');
+  const table=get('metrics'); table.replaceChildren();
+  for(const [key,title] of Object.entries({anchors:'全局关键点',sift:'SIFT 投影',circle:'拟合中圈点'})){
+    const row=table.insertRow(), total=pooled[key];
+    for(const text of [title,f[key+'_n'],pairText(f[key+'_ground_px'],f[key+'_normal_px']),
+                       pairText(total.old.mean,total.new.mean)])row.insertCell().textContent=text;
+  }
+  get('held').hidden=!focusIds.has(f.frame_id);
+  if(!get('held').hidden){let plate='../holdout/'+label(f.frame_id)+'.png';get('focuslink').href=plate;get('focus').src=plate;}
+  get('prev').disabled=select.selectedIndex===0;get('next').disabled=select.selectedIndex===frames.length-1;
+  for(const b of document.querySelectorAll('.mode')) b.setAttribute('aria-pressed',String(b.dataset.mode===mode));
+  for(const b of document.querySelectorAll('.focus-btn')) b.setAttribute('aria-pressed',String(b.dataset.fid===select.value));
+  history.replaceState(null,'','#frame='+f.frame_id+'&mode='+mode);
+}
+select.onchange=show;
+get('prev').onclick=()=>{select.selectedIndex--;show()};
+get('next').onclick=()=>{select.selectedIndex++;show()};
+for(const b of document.querySelectorAll('.focus-btn'))b.onclick=()=>{select.value=b.dataset.fid;show()};
+for(const b of document.querySelectorAll('.mode'))b.onclick=()=>{mode=b.dataset.mode;show()};
+show();
+</script>
+</html>

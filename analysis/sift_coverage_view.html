@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SIFT 原图覆盖</title>
+<style>
+:root{font-family:"Microsoft YaHei UI",system-ui,sans-serif;color:#172f2c;background:#faf9f5;color-scheme:light;--line:#c8d4ce}
+*{box-sizing:border-box}body{margin:0}main{max-width:1640px;margin:auto;padding:14px clamp(10px,3vw,42px) 28px}
+header,.controls,.readout,.legend,footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
+header{justify-content:space-between}h1{font-size:clamp(23px,3vw,34px);line-height:1.3;margin:0}
+a{color:#1c5d53;text-underline-offset:3px}button,select{font:inherit;color:inherit}select{padding:4px 6px;background:white;border:1px solid var(--line);border-radius:4px}
+.modes{display:inline-flex;gap:3px;border-radius:6px;background:#e4ebe5;padding:3px}.modes button{border:0;border-radius:4px;background:transparent;padding:6px 10px;cursor:pointer}
+.modes button[aria-pressed=true]{background:#244f45;color:white;font-weight:650}.controls{border-block:1px solid var(--line);margin:12px 0 0;padding:7px 0}
+label{display:inline-flex;align-items:center;gap:5px}input{accent-color:#266253}:focus-visible{outline:3px solid #096cac;outline-offset:2px}
+.readout{margin:9px 0;gap:6px 18px;font-size:clamp(14px,1.1vw,17px);font-variant-numeric:tabular-nums}.readout b{color:#163e33}
+figure{margin:0}.stage{display:block;position:relative;background:#203831;margin:0 auto}.stage img{width:100%;height:auto;display:block}
+canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.legend{margin:7px 0;color:#324c43;font-size:.92rem}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;vertical-align:1px;margin-right:4px;border:1px solid #2d3d36}
+.central{background:#86e0ff}.outer{background:#ffd24b}.note{margin:8px 0;line-height:1.55;font-size:.93rem;color:#445b52}
+footer{font-size:.95rem;margin-top:8px}#error{color:#9b310c;margin:8px 0}[hidden]{display:none!important}
+@media(max-width:650px){.modes button{padding:6px}.controls,.readout,.legend{gap:6px 12px}.controls label{font-size:.93rem}}
+</style></head><body><main>
+<header><h1>SIFT 原图覆盖</h1><a id="back" href="../index.html">返回逐帧标定</a></header>
+<nav class="controls" aria-label="原图显示选项">
+<label>当前帧 <select id="frame"></select></label>
+<div class="modes" role="group" aria-label="匹配来源">
+<button data-mode="old" aria-pressed="false">仅原匹配</button><button data-mode="spatial" aria-pressed="true">仅空间新图</button><button data-mode="hybrid" aria-pressed="false">联合估计（混合）</button>
+</div>
+<label>邻帧 <select id="neighbor"></select></label><label><input type="checkbox" id="onlyOuter">仅外围点</label>
+</nav>
+<div class="readout" aria-live="polite"><span>去重端点 <b id="unique"></b></span><span>中心 <b id="center"></b></span>
+<span>外围 <b id="outer"></b></span><span>外围倍率平方占比 <b id="mass"></b></span><span id="counts"></span></div>
+<noscript>请启用 JavaScript 浏览匹配端点。</noscript><p id="error" hidden>原图读取失败，请检查原图链接。</p>
+<figure>
+<div class="stage" id="stage"><img id="photo" alt=""><canvas id="overlay" aria-label="当前帧原图上的 SIFT 去重端点"></canvas></div>
+<figcaption class="legend"><span><i class="dot central"></i>中心点</span><span><i class="dot outer"></i>外围点</span><span>虚线框为原图宽、高各 20% 至 80% 的区域。</span><span id="shown"></span></figcaption>
+</figure>
+<p class="note" id="basis"></p>
+<footer><a id="raw">原始 PNG</a><a id="pairs"></a><a href="../match_weights.csv">联合估计逐条权重 CSV</a>
+<a id="bottom" hidden href="bottom_probe.json">39934 底部遮罩复核（y ≥ 1009 px，JSON）</a></footer>
+</main><script type="application/json" id="data">__COVERAGE_DATA__</script>
+<script>
+"use strict";
+const $=s=>document.getElementById(s);
+const data=JSON.parse($("data").textContent), frameIds=Object.keys(data).map(Number).sort((a,b)=>a-b);
+const params=new URLSearchParams(location.search || location.hash.slice(1));
+const modes=["old","spatial","hybrid"];
+let mode=modes.includes(params.get("mode"))?params.get("mode"):"spatial";
+function padded(n){return String(n).padStart(5,"0")}
+for(const id of frameIds)$("frame").add(new Option(padded(id),String(id)));
+$("frame").value=String(frameIds.includes(Number(params.get("frame")))?Number(params.get("frame")):frameIds.includes(39934)?39934:frameIds[0]);
+$("onlyOuter").checked=params.get("outer")==="1";
+const fmtPercent=(a,b)=>b?(100*a/b).toLocaleString("zh-CN",{maximumFractionDigits:3})+"%":"—";
+function outer([x,y],[width,height]){
+  return x<.2*width || x>.8*width || y<.2*height || y>.8*height;
+}
+function updateNeighbors(preferred){
+  const frame=data[$("frame").value];
+  const all=frame.edges[mode].slice().sort((a,b)=>a.neighbor-b.neighbor);
+  $("neighbor").replaceChildren(new Option("全部邻帧",""));
+  for(const e of all)$("neighbor").add(new Option(padded(e.neighbor)+" · "+e.ids.length+" 对 · "+e.angle.toFixed(1)+"°",String(e.neighbor)));
+  if(all.some(e=>String(e.neighbor)===String(preferred)))$("neighbor").value=String(preferred);
+  $("neighbor").disabled=!all.length;
+}
+function draw(frame,visible){
+  const c=$("overlay"), [width,height]=frame.size;
+  c.width=width;c.height=height;
+  const ctx=c.getContext("2d");
+  const rectangle=[.2*width+.5,.2*height+.5,.6*width,.6*height];
+  ctx.setLineDash([8,8]);ctx.lineWidth=2.5;ctx.strokeStyle="rgba(20,37,32,.7)";ctx.strokeRect(...rectangle);
+  ctx.lineWidth=1.25;ctx.strokeStyle="white";ctx.strokeRect(...rectangle);ctx.setLineDash([]);
+  for(const id of visible){
+    const xy=frame.xy[id];
+    ctx.beginPath();ctx.arc(xy[0]+.5,xy[1]+.5,2.8,0,Math.PI*2);
+    ctx.fillStyle=outer(xy,frame.size)?"#ffd24b":"#86e0ff";ctx.fill();
+    ctx.lineWidth=1;ctx.strokeStyle="#183126";ctx.stroke();
+  }
+}
+function show(){
+  const fid=Number($("frame").value), frame=data[fid], neighbor=$("neighbor").value, only=$("onlyOuter").checked;
+  const edges=frame.edges[mode].filter(e=>!neighbor || e.neighbor===Number(neighbor));
+  const unique=new Set();let mass=0,outerMass=0,count=0,outerCount=0;
+  for(const edge of edges)edge.ids.forEach((id,k)=>{
+    const w=(edge.m?.[k]??1)**2;
+    unique.add(id);mass+=w;count++;
+    if(outer(frame.xy[id],frame.size)){outerMass+=w;outerCount++}
+  });
+  const outside=[...unique].filter(id=>outer(frame.xy[id],frame.size));
+  const visible=only?outside:[...unique];
+  $("unique").textContent=unique.size;$("center").textContent=unique.size-outside.length;
+  $("outer").textContent=outside.length+"（"+fmtPercent(outside.length,unique.size)+"）";
+  $("mass").textContent=fmtPercent(outerMass,mass);
+  $("counts").textContent=edges.length+" 个邻帧 · "+count+" 条匹配";
+  $("shown").textContent="图中显示 "+visible.length+" 个位置";
+  const rule=mode==="hybrid"?"本次联合估计中，原匹配的残差倍率 m = 1，新增匹配 m = 0.10。":"这组匹配单独使用时，每条残差倍率 m = 1。";
+  $("basis").textContent=rule+" 外围倍率平方占比按匹配逐条累计（含跨帧对重复端点）：外围 "+outerCount+
+    " 条的 Σm² = "+outerMass.toFixed(2)+"，总 Σm² = "+mass.toFixed(2)+"。这个比例只描述匹配倍率，未计入残差大小和雅可比。";
+  for(const button of document.querySelectorAll("[data-mode]"))button.setAttribute("aria-pressed",String(button.dataset.mode===mode));
+  const photo=$("photo");
+  if(photo.getAttribute("src")!==frame.src){
+    $("error").hidden=true;photo.width=frame.size[0];photo.height=frame.size[1];
+    photo.alt="第 "+padded(fid)+" 帧原始画面";photo.src=frame.src;
+  }
+  draw(frame,visible);
+  $("raw").href=frame.src;$("back").href="../index.html?frame="+fid;
+  $("bottom").hidden=!__HAS_BOTTOM_PROBE__ || fid!==39934;
+  const pair=edges.reduce((best,e)=>!best || e.angle>best.angle?e:best,null);
+  $("pairs").hidden=!pair;
+  if(pair){
+    const folder=mode==="old"?"old":"new",source=mode==="old"?"原匹配":"联合估计（混合）";
+    $("pairs").href="../"+folder+"/sift_pairs.html?frame="+fid+"&neighbor="+pair.neighbor;
+    $("pairs").textContent="查看 "+padded(fid)+" ↔ "+padded(pair.neighbor)+" 的"+source+"对应";
+  }
+  const p=new URLSearchParams({frame:fid,mode});
+  if(neighbor)p.set("neighbor",neighbor);if(only)p.set("outer","1");
+  try{history.replaceState(null,"","?"+p)}catch{}
+}
+$("photo").onerror=()=>{$("error").hidden=false};
+$("photo").onload=()=>{$("error").hidden=true};
+$("frame").onchange=()=>{updateNeighbors("");show()};
+for(const btn of document.querySelectorAll("[data-mode]"))btn.onclick=()=>{
+  mode=btn.dataset.mode;updateNeighbors($("neighbor").value);show();
+};
+$("neighbor").onchange=show;$("onlyOuter").onchange=show;
+updateNeighbors(params.get("neighbor"));show();
+</script></body></html>
