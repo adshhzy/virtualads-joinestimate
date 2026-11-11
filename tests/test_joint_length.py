@@ -7,10 +7,10 @@ import numpy as np
 from scipy.optimize._numdiff import approx_derivative
 from scipy.sparse import hstack
 
-from analysis.solver_benchmark import OfflineProblem
-from corner_constraints import make_tripod_prior
-from pitch_geometry import LENGTH_BOUNDS
-from shared_pitch_width import WidthGeometry, fit, write_fit
+from joinestimate.solver.problem import OfflineProblem
+from joinestimate.solver.corner_constraints import make_tripod_prior
+from joinestimate.geometry.pitch_geometry import LENGTH_BOUNDS
+from joinestimate.solver.shared_pitch_width import WidthGeometry, fit, write_fit
 from utils import keypoint_world_coords_2D, parse_params, project
 
 

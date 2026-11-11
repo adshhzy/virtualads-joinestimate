@@ -5,10 +5,10 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from analysis.solver_benchmark import OfflineProblem
-from pitch_geometry import (BOUNDARY_IDS, CIRCLE_RADIUS_M, PITCH_GEOMETRY_VERSION, TANGENT_IDS,
+from joinestimate.solver.problem import OfflineProblem
+from joinestimate.geometry.pitch_geometry import (BOUNDARY_IDS, CIRCLE_RADIUS_M, PITCH_GEOMETRY_VERSION, TANGENT_IDS,
                             circle_world, global_world, segment_world, validate_pitch_length)
-from shared_pitch_width import WidthGeometry, fit, write_fit
+from joinestimate.solver.shared_pitch_width import WidthGeometry, fit, write_fit
 from utils import keypoint_world_coords_2D, parse_params, project
 
 

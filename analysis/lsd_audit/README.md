@@ -40,8 +40,8 @@
 $python = 'E:/dev/virtualAds/env/lightglue/Scripts/python.exe'
 $dataRoot = 'D:/work_data/virtualAds_data'
 $auditOutput = "$dataRoot/joint_refine_result/analysis/lsd_audit"
-& $python -B joinestimate/analysis/lsd_audit/audit_stripes.py --data $dataRoot --out $auditOutput
-& $python -B joinestimate/analysis/lsd_audit/render_examples.py --data $dataRoot --out $auditOutput
+& $python -B -m analysis.lsd_audit.audit_stripes --data $dataRoot --out $auditOutput
+& $python -B -m analysis.lsd_audit.render_examples --data $dataRoot --out $auditOutput
 ```
 
 ## 搜索区域几何的三组对比
@@ -64,7 +64,7 @@ $auditOutput = "$dataRoot/joint_refine_result/analysis/lsd_audit"
 
 ```powershell
 foreach ($phase in 'inverse', 'inverse_distortion', 'report') {
-    & $python -B joinestimate/analysis/lsd_audit/roi_experiment.py --phase $phase --data $dataRoot --out $auditOutput
+    & $python -B -m analysis.lsd_audit.roi_experiment --phase $phase --data $dataRoot --out $auditOutput
 }
 ```
 

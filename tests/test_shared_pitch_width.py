@@ -8,11 +8,11 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from analysis.solver_benchmark import OfflineProblem
-from shared_pitch_width import WidthGeometry, fit, frozen_near_rows, local_row_scales
+from joinestimate.solver.problem import OfflineProblem
+from joinestimate.solver.shared_pitch_width import WidthGeometry, fit, frozen_near_rows, local_row_scales
 from joint_refine_estimate import build_loc_residual_weights
 import joint_refine_estimate as entry
-from analysis.calibration_cache import CACHE_PATH
+from joinestimate.solver.calibration_cache import CACHE_PATH
 from utils import parse_params, project, unproject
 from utils import line_world_coords_3D, line_world_coords_3D_interpolated
 from viz_compare_frames import width_anchors, width_wireframe
@@ -167,8 +167,7 @@ class SharedWidthTests(unittest.TestCase):
 
             # Hold out one endpoint in frame 39934; the surviving correspondence
             # must retain its own .4 multiplier through the identical mask.
-            with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "analysis"), *sys.path]):
-                from analysis import spatial_width_validation as validation
+            from analysis.geometry import spatial_width_validation as validation
             cache["estimate_kwargs"]["paired_lines_lst"] = [{}, {}]
             sites = {39934: [[*p[0], "near"]]}
             with patch.object(validation, "frozen_refs", return_value=([], [], sites)):

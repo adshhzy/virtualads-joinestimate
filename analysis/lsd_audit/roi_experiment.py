@@ -5,12 +5,16 @@ import csv
 import json
 from collections import defaultdict
 from pathlib import Path
+import sys
 from unittest.mock import patch
 
 import cv2
 import numpy as np
 
-from audit_stripes import SoccerLSD, collect, summarize
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from analysis.lsd_audit.audit_stripes import SoccerLSD, collect, summarize
 import soccer_lsd
 
 

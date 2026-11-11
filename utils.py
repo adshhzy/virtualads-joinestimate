@@ -20,11 +20,10 @@ import shapely
 import pickle
 import re
 import torch.multiprocessing as mp
-from loguru import logger
 from tqdm import tqdm
-from corner_constraints import tripod_prior_residual
-from projected_circle import normal_pixel_distance
-from lower_line_residual import LOWER_MARKINGS, LOWER_MODES, lower_normal_distance, paint_weights
+from joinestimate.solver.corner_constraints import tripod_prior_residual
+from joinestimate.solver.projected_circle import normal_pixel_distance
+from joinestimate.solver.lower_line_residual import LOWER_MARKINGS, LOWER_MODES, lower_normal_distance, paint_weights
 
 
 def __getattr__(name):
@@ -1428,7 +1427,7 @@ def loss_func_offline(
 
                     if (line_pts2d is not None) and (len(line_pts2d) > 0) and (line_3d is not None):
                         if straight_residual == 'first_order_normal':
-                            from straight_line_residual import signed_pixel_normal
+                            from joinestimate.solver.straight_line_residual import signed_pixel_normal
                             distance = signed_pixel_normal(line_pts2d, line_3d, K, w2c, dist_coeffs)
                             weights = np.asarray(line_data['straight_weights'])
                             if weights.shape != (len(distance),):

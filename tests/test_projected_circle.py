@@ -3,7 +3,7 @@ import unittest
 import cv2
 import numpy as np
 
-from projected_circle import normal_pixel_distance
+from joinestimate.solver.projected_circle import normal_pixel_distance
 
 
 class ProjectedCircleTest(unittest.TestCase):

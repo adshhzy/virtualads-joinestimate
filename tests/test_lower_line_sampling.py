@@ -1,7 +1,7 @@
 import unittest
 
 import numpy as np
-from lower_line_sampling import TOUCHLINE, measured_lower_line
+from joinestimate.detection.lower_line_sampling import TOUCHLINE, measured_lower_line
 
 
 class LowerLineSamplingTests(unittest.TestCase):

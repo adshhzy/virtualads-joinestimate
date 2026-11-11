@@ -29,7 +29,7 @@ from tqdm import tqdm
 
 from utils import correct_legacy_keypoint_51, draw_field, draw_keypoints, project, line_world_coords_3D_interpolated
 from soccer_lsd import SoccerLSD
-from pitch_result import ResultPitch, physical_wireframe
+from joinestimate.geometry.pitch_result import ResultPitch, physical_wireframe
 
 
 def width_anchors(world, width):
@@ -281,7 +281,7 @@ def main():
     parser.add_argument('--line_bend_ratio', type=float, default=0.08, help='相对弯曲阈值(与估计保持一致)')
     args = parser.parse_args()
     if args.solver_cache:
-        from analysis.render_joint_frames import render_cached_frames
+        from analysis.visualization.render_joint_frames import render_cached_frames
         render_cached_frames(args)
         return
 

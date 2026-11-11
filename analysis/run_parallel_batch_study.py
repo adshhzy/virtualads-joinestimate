@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -12,7 +13,7 @@ DATA = Path("D:/work_data/virtualAds_data")
 PREVIOUS = DATA / "runtime_optimization" / "optimized"
 OUT = DATA / "runtime_parallel_batch"
 WORKER_CPUS = [20, 22, 28, 30]
-WORKER_MODULE = "analysis/parallel_paint_detection.py"
+WORKER_MODULE = "joinestimate/detection/parallel_paint_detection.py"
 
 
 def load_harness(out):
@@ -72,6 +73,7 @@ def prepare(h, out, variant, *, prior=PREVIOUS, baseline_cpus=(24,), added_modul
     origin = initial if variant == "baseline" else PROJECT
     names = list(previous["source_hashes"])
     if variant == "optimized":
+        names = list(runpy.run_path(str(PROJECT / "joinestimate/sources.py"))["TWO_STAGE_SOURCES"])
         names.extend(name for name in added_modules if name not in names)
     for name, expected in previous["source_hashes"].items():
         if h.digest(initial / name) != expected:

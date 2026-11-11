@@ -46,7 +46,7 @@ $python = 'E:/dev/virtualAds/env/lightglue/Scripts/python.exe'
 $dataRoot = 'D:/work_data/virtualAds_data'
 $auditOutput = "$dataRoot/joint_refine_result/analysis/lsd_audit"
 foreach ($script in 'confidence_study', 'confidence_temporal', 'confidence_examples') {
-    & $python -B "joinestimate/analysis/lsd_audit/$script.py" --data $dataRoot --out $auditOutput
+    & $python -B -m "analysis.lsd_audit.$script" --data $dataRoot --out $auditOutput
 }
 ```
 

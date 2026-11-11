@@ -4,13 +4,17 @@ import csv
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
+import sys
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from audit_stripes import measure
-from confidence_study import classify, parallel_evidence
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from analysis.lsd_audit.audit_stripes import measure
+from analysis.lsd_audit.confidence_study import classify, parallel_evidence
 
 
 RADIUS = 72

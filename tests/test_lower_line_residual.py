@@ -3,7 +3,7 @@ import unittest
 import cv2
 import numpy as np
 
-from lower_line_residual import lower_normal_distance, paint_weights
+from joinestimate.solver.lower_line_residual import lower_normal_distance, paint_weights
 
 
 class LowerLineResidualTests(unittest.TestCase):

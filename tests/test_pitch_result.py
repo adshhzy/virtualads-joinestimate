@@ -1,12 +1,9 @@
-import sys
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 
-from pitch_geometry import PITCH_GEOMETRY_VERSION
-from pitch_result import ResultPitch, physical_wireframe
+from joinestimate.geometry.pitch_geometry import PITCH_GEOMETRY_VERSION
+from joinestimate.geometry.pitch_result import ResultPitch, physical_wireframe
 from viz_compare_frames import fitted_anchors, fitted_wireframe, width_wireframe
 
 
@@ -56,8 +53,7 @@ class PitchResultTests(unittest.TestCase):
                                        [[side * 34.5, 20.16, 0.]])
 
     def test_penalty_arc_scoring_uses_the_painted_part_of_the_translated_circle(self):
-        with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1] / 'analysis'), *sys.path]):
-            from analysis.score_geometry_probe import circle_curve
+        from analysis.geometry.score_geometry_probe import circle_curve
         pose = np.eye(4)
         pose[2, 3] = 50.
         K = np.diag([100., 100., 1.])

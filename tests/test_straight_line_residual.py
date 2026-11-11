@@ -3,7 +3,7 @@ import unittest
 import cv2
 import numpy as np
 
-from straight_line_residual import signed_pixel_normal, support_weights
+from joinestimate.solver.straight_line_residual import signed_pixel_normal, support_weights
 
 
 class StraightNormalTests(unittest.TestCase):

@@ -6,7 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from sift_occlusions import clean_match_records, frame_occlusions, resolve_mask_dir, valid_points
+from joinestimate.matching.sift_occlusions import clean_match_records, frame_occlusions, resolve_mask_dir, valid_points
 
 
 class SiftOcclusionsTest(unittest.TestCase):

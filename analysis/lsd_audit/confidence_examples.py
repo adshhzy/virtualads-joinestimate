@@ -5,10 +5,14 @@ import csv
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
+import sys
 
 from PIL import Image, ImageDraw
 
-from render_examples import draw_text, PAPER, MUTED
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from analysis.lsd_audit.render_examples import draw_text, PAPER, MUTED
 
 
 CASES = [

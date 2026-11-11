@@ -12,12 +12,8 @@ from numpy.polynomial import Polynomial
 import shapely.geometry
 import shapely.affinity
 
-if __package__:
-    from .center_circle_sampling import visible_circle_samples
-    from .lower_line_sampling import LOWER_LINES, TOUCHLINE, measured_lower_line
-else:
-    from center_circle_sampling import visible_circle_samples
-    from lower_line_sampling import LOWER_LINES, TOUCHLINE, measured_lower_line
+from joinestimate.detection.center_circle_sampling import visible_circle_samples
+from joinestimate.detection.lower_line_sampling import LOWER_LINES, TOUCHLINE, measured_lower_line
 
 
 def undistort_2d_points(pts2d, K, dist_coeffs):

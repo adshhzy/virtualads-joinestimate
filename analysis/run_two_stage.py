@@ -4,7 +4,6 @@ import copy
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 from time import perf_counter
 
@@ -12,16 +11,16 @@ for name in ('OPENBLAS_NUM_THREADS','OMP_NUM_THREADS','MKL_NUM_THREADS'):
     os.environ[name]='1'
 PROJECT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(PROJECT))
-sys.path.insert(1,str(PROJECT/'analysis'))
 
 import cv2
 import numpy as np
-from analysis.calibration_cache import CACHE_PATH
-from analysis.end_to_end_initialization import ALL_CASES, DATA, SOURCE
-from analysis.initialization_study import perturbed, initial_summary
-from analysis.parallel_paint_detection import measure_frames, validate_workers
+from joinestimate.solver.calibration_cache import CACHE_PATH
+from analysis.stages.end_to_end_initialization import ALL_CASES, DATA, SOURCE
+from analysis.stages.initialization_study import perturbed, initial_summary
+from joinestimate.detection.parallel_paint_detection import TWO_STAGE_DETECTOR, measure_frames, validate_workers
 from joint_refine_estimate import load_warmup_data
-from shared_pitch_width import SOURCE_FILES,file_digest,fit,frozen_near_rows,write_fit
+from joinestimate.solver.shared_pitch_width import file_digest,fit,stage2_problem,write_fit
+from joinestimate.sources import TWO_STAGE_SOURCES, freeze_sources
 from utils import parse_params
 
 OUT=DATA/'joint_refine_result_two_stage'
@@ -37,17 +36,11 @@ def prepare(out, *, partial_jacobian=False):
     if out.exists():
         raise FileExistsError(out)
     out.mkdir(parents=True)
-    names=(*SOURCE_FILES,'analysis/initialization_study.py','analysis/end_to_end_initialization.py',
-           'analysis/run_two_stage.py','analysis/parallel_paint_detection.py')
-    for name in names:
-        target=out/'run_record'/name
-        target.parent.mkdir(parents=True,exist_ok=True)
-        shutil.copyfile(PROJECT/name,target)
+    hashes = freeze_sources(PROJECT, out / 'run_record', TWO_STAGE_SOURCES)
     plan=dict(cases=ALL_CASES,source=str(SOURCE.resolve()),data_root=str(DATA.resolve()),
               partial_jacobian=partial_jacobian,source_cache_sha256=file_digest(SOURCE/CACHE_PATH),
-              source_hashes={name:file_digest(out/'run_record'/name) for name in names},
-              detector=dict(lower_sampling='coherent',line_sample_density=.005,line_min_points=5,
-                            line_sample_points_max=12,max_line_bend_ratio=.08),
+              source_hashes=hashes,
+              detector=TWO_STAGE_DETECTOR,
               stages=['Global points and SIFT only, with original shared PTZ/pitch/lens model and roll regularization.',
                       'Detect and resample all images using the fitted stage1 cameras and fitted pitch dimensions.',
                       'Warm start all 166 parameters and use original global, SIFT, line and circle energy weights.'],
@@ -113,12 +106,7 @@ def run(out,case,*,detection_workers=None,detector_cpus=None):
     verify_absolute_observations(original,saved)
     first,report1=solve(folder/'stage1',saved,case,'stage1',plan)
     Ks,poses,distort,cameras,tripod,polynomial=first
-    warm=copy.deepcopy(saved)
-    kw=warm['estimate_kwargs']
-    kw['camera_params_init']=np.asarray(cameras).copy()
-    kw['tripod_params_init']=np.asarray(tripod).copy()
-    kw['distort_params_init']=np.asarray(polynomial).copy()
-    warm['pitch_width_options'].update(length_m=report1['length_m'],width_m=report1['width_m'])
+    kw=saved['estimate_kwargs']
     detect_start=perf_counter()
     boxes={int(r['index']):r.get('bboxes') for r in load_warmup_data(DATA/'warmup_frames_dir')}
     jobs=[]
@@ -140,8 +128,7 @@ def run(out,case,*,detection_workers=None,detector_cpus=None):
             print(json.dumps(dict(case=case,stage='detect',frames=i+1,points=sum(sum(r['counts'].values()) for r in audit))),flush=True)
     detection_wall_seconds=perf_counter()-detect_start
     detection_seconds=sum(r['detect_seconds'] for r in audit)
-    kw['paired_lines_lst']=marks
-    warm['near_weight_reference']=frozen_near_rows(warm)
+    warm=stage2_problem(saved,first,report1,marks)
     (folder/'sampling.json').write_text(json.dumps(audit,indent=2),encoding='utf-8')
     verify_absolute_observations(original,warm)
     second,report2=solve(folder/'stage2',warm,case,'stage2',plan,

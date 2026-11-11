@@ -1,20 +1,135 @@
 # 两阶段联合标定接入说明
 
-本模块是离线批任务。建议系统把一次标定作为独立进程执行，以一个新的输出目录标识一次任务。第一阶段用全局点和帧间 SIFT 求解相机及球场尺寸，随后用第一阶段相机在原图上重新检测白线。第二阶段从第一阶段参数出发，联合使用点、直线和中圈观测。下游按原始帧号读取第二阶段的相机。
+宿主在一场比赛的同一 PTZ 机位预热结束时，同步调用一次 `calibrate_keyframes`。需要单独生成或复用帧间匹配时，先调用 `match_keyframes`，将返回的列表作为 `matches` 交给标定器。匹配、两次求解和中间的白漆检测都消费内存对象。成功返回后，按原视频帧号取得二阶段相机。接口定义与类型提示见 [calibration_api.py](../calibration_api.py)。
 
-## 环境与输入
+匹配代码在 [matching](../joinestimate/matching/)，白线并行检测和采样在 [detection](../joinestimate/detection/)，球场坐标在 [geometry](../joinestimate/geometry/)，联合求解在 [solver](../joinestimate/solver/)。业务仍从仓库根目录导入公开接口。
 
-在项目根目录运行。已验证环境为 Windows、Python 3.12、NumPy 2.2.6。安装与输入张量及本机 CUDA 匹配的 PyTorch，再执行 `python -m pip install -r requirements-calibration.txt`。本场原始 NPY 含 CUDA 张量，读取它们也需要相应环境。仅在重新生成匹配时需要额外安装 [LightGlue](https://github.com/cvg/LightGlue)，本机测试的提交为 `5a650c444718caffc2669dc0094cde908f42dd73`。数值 Jacobian 用到 SciPy 的差分实现，升级 SciPy 后应重新做数值核对。
+已有渲染脚本可继续从 `pitch_result` 导入 `ResultPitch` 和 `physical_wireframe`。旧的 `corner_constraints.read_corner_readings`、`sift_occlusions.frame_occlusions` 也保留同一份实现。实验脚本的新位置和调用方式见[实验索引](../analysis/README.md)。
+
+## 系统调用
+
+将本仓库根目录加入业务解释器的 Python 模块搜索路径，使用 `from calibration_api import calibrate_keyframes`。已验证 Python 3.12、NumPy 2.2.6。依赖版本见 [requirements-calibration.txt](../requirements-calibration.txt)。内部生成匹配时还需 SIFT LightGlue、其模型权重和 NetworkX。本机使用 LightGlue 提交 `5a650c444718caffc2669dc0094cde908f42dd73`。[LightGlue](https://github.com/cvg/LightGlue)
+
+```python
+from calibration_api import calibrate_keyframes
+
+def calibrate_warmup(records, images_by_id, graphics_by_id, tripod,
+                     *, matches=None, reviewed_corners=()):
+    frames = []
+    for record in records:
+        fid = int(record["index"])
+        frames.append(dict(record, image_bgr=images_by_id[fid],
+                           sift_mask=graphics_by_id.get(fid)))
+    return calibrate_keyframes(
+        frames, tripod_init=tripod, matches=matches,
+        reviewed_corners=reviewed_corners, detection_workers=4,
+    )
+```
+
+`records` 是本批关键帧记录，`images_by_id` 是解码器保留的原始 BGR 帧，`graphics_by_id` 是业务提供的字幕、台标等遮罩字典。默认从记录里的缓存 SIFT 生成匹配。已持有通过几何检验的匹配时，直接传 `matches`。两种调用都经过遮罩复查、点约束求解、按新相机检测白线和第二次联合求解。
+
+### 批次及可选参数
+
+| 参数 | 类型、默认值和用途 |
+|---|---|
+| `frames` | 至少两个关键帧的序列，同一机位、同一球场、同一原图分辨率。调用期间由宿主保持输入有效。传入的顺序用于求解，帧号可以不连续、乱序。 |
+| `tripod_init` | 可选 `(4,)`，顺序为世界坐标 `[x_m, y_m, z_m, roll_deg]`。可直接传检查点的数组。省略时由各帧初始光心的均值和零 roll 起步。此项是可优化初值。 |
+| `distort_init` | 可选 `(C,P)`，一行是 k1，多一行是 k2。每行有 P 个按降幂排列的系数，变量是 `fx / H`。省略时从逐帧初值拟合 k1，最高三次，独立焦距不足四个时降低阶数。 |
+| `pitch_length_m`、`pitch_width_m` | 共享长宽初值，默认 105 m、68 m。两阶段都联合优化，搜索范围分别为 [90,120] m、[60,75] m。 |
+| `matches` | 可选匹配记录序列。传入时逐帧可以省略 `loc_feats`。省略时从原始缓存描述子运行 LightGlue。 |
+| `reviewed_corners` | 默认空。每条包含 `frame`、`key_id`、`target`（标称 XYZ，米）、`paint`（原图 XY，像素）。复核接口支持地标 1、4、5、24、25、28，在该帧已有观测上替换坐标，残差乘数设为 √2。已由上游完成替换的，可直接传逐帧 `pts2d` 和 `observation_weights`。 |
+| `detection_workers` | 1、2 或 4，默认 4。1 在调用进程中处理图像。2、4 使用 spawn 工作进程，按帧通过进程间通信传 BGR 数组，收回采样点。Windows 脚本用 `if __name__ == "__main__":` 保护启动入口。多进程传图会产生内存复制。 |
+| `device`、`matcher` | 仅生成匹配时使用。默认在可用的 CUDA 设备上运行，否则使用 CPU。宿主可传 `device="cuda:0"` 和已在同一设备执行 `.eval()` 的 SIFT LightGlue 实例，复用权重。默认模型遵循 LightGlue 的首次权重下载和缓存机制。 |
+
+### 单帧 KeyframeInput
+
+数值几何字段使用 CPU 数组或可转换的数值序列。像素原点在图像左上角，点按 `(x,y)` 排列，图像数组按 `(H,W)` 排列。球场中心为世界原点，x 沿场长、y 沿场宽，地面 z=0。本模板中高于球场的机位 z 为负。
+
+| 字段 | 形状及含义 |
+|---|---|
+| `index` 或 `frame_id` | 唯一、非负整数，使用原视频帧号。 |
+| `image_bgr` | CPU NumPy `uint8[H,W,3]`，原始、带畸变的 BGR 画面。两阶段均使用这套像素坐标。 |
+| `K`、`w2c`、`dist_coeffs` | 初始内参 `(3,3)`、世界到相机齐次变换 `(4,4)`、该帧的 OpenCV 畸变向量（1 至 5 项，依次 k1、k2、p1、p2、k3）。拟合 PTZ 的内参采用方形像素、零斜切、主点 `(W/2,H/2)`。 |
+| `kpidx`、`pts3d`、`pts2d` | 逐行对应的 `N` 个整数 PnL ID（0…56）、`(N,3)` 标称 105×68 m 模板世界坐标、`(N,2)` 原图观测。接受 `gbpts_3d`、`gbpts_2d` 别名。求解器每次迭代按当前共享长宽重建物理坐标。某帧缺少全局点时使用相应形状的空数组。 |
+| `observation_weights` | 可选 `(N,)` 非负逐点残差乘数，默认 1。网络检测或已经复核的坐标均由宿主提供。 |
+| `bboxes` 或 `bbox` | 可选 `(B,4)` 原图 xyxy 人员及物体框，支持单框和空列表。SIFT 每侧外扩 7 px，白漆检测使用原始框。 |
+| `sift_mask` | 可选 `(H,W)` 布尔或整数数组，非零表示排除。它与人员框合并，作用于匹配的两个端点。省略此字段时只由框排除遮挡。业务应在此处提供本路转播的图形位置。 |
+| `loc_feats` 或 `loc_feat` | 自动匹配必需。字典含 `keypoints (M,2)`、`descriptors (M,128)`、`scales (M,)`、`oris (M,)`（弧度）、`image_size (2,)`（W,H）。均可有前导批次维 1，支持 NumPy 或 CPU/CUDA Torch 张量。可选 `local_features_mask` 长度 M。 |
+| `pan_deg` | 可选原记录的水平转角（度），用于左右方向的部分重叠选边。缺省时按本数据约定从初始外参推导。 |
+
+光轴近邻分支在 5° 范围内为每帧提名最多 3 帧，使用已有的 `local_features_mask`。空间分支按可见球场重叠选帧对，从完整缓存里按球场网格筛选特征，两端都排除遮挡。
+
+复现本场 52 帧时，可在输入适配层用 `joinestimate.matching.sift_occlusions.frame_occlusions(records, broadcast_mask_dir)` 一次性取得原方案的完整遮罩，然后按 ID 传入 `sift_mask`。历史逐帧 PNG 只存附加图形，这个适配器还合并了固定台标区域和字幕复核结果。其他比赛由宿主提供各自的完整图形遮罩。
+
+### 独立匹配接口 match_keyframes
+
+`match_keyframes(frames, *, device=None, matcher=None) -> list[SiftMatch]` 一次完成光轴近邻和球场部分重叠两种匹配，以及两分支的去重、加权和遮挡复查。
+
+```python
+from calibration_api import match_keyframes, calibrate_keyframes
+
+matches = match_keyframes(frames, device="cuda:0")
+result = calibrate_keyframes(frames, tripod_init=tripod, matches=matches)
+```
+
+单独匹配使用 `MatchFrameInput`。每帧提供 `index` 或 `frame_id`、`image_bgr`、初始 `K/w2c/dist_coeffs` 和 `loc_feats`（兼容 `loc_feat`）。空间分支用原图确定可见草坪区域。两分支都只使用已有 SIFT 描述子。全局地标、三脚架初值和复核交点在随后调用标定时提供。
+
+人物框直接放在每帧的 `bbox` 或 `bboxes`，字幕和台标直接放在同一帧的 `sift_mask`。接口内部把外扩 7 px 的人员框与非零图形像素合并，检查两端。调用者只传 `frames` 即可使用默认设备和模型；宿主已有模型时可传同设备的 `matcher` 复用权重。
+
+返回列表中每项包含整数 `frame_id_i`、`frame_id_j`、`num_matches`，以及 CPU NumPy float64 数组 `pts_cur (M,2)`、`pts_nb (M,2)`、`residual_weights (M,)`。两端对应原视频帧号，坐标在原始带畸变图像上，三个数组逐行对齐。近邻对应权重为 1，空间分支新加入的对应权重为 0.1。同一帧对内，空间匹配任一端距已有近邻端点 ≤ 2 px 时剔除。遮挡复查后至少保留 10 个点对的边才返回，整批没有合格边时抛出 `ValueError`。
+
+`calibrate_keyframes(..., matches=matches)` 使用传入的点对，按当前 `frames` 的遮罩复查后求解，宿主此时可以省略描述子。相同帧、相同遮罩下，独立入口的返回值与自动匹配路径的 `result.matches` 逐行一致。需要单独查看候选时，光轴分支的 `camera_neighbor_pairs` 返回输入列表下标和夹角，空间分支的 `overlap_pairs` 同时返回球场重叠信息。[光轴近邻](../joinestimate/matching/match_frames.py) · [球场部分重叠](../joinestimate/matching/match_spatial_frames.py)
+
+### 上游提供的 SiftMatch
+
+每条记录使用 `frame_id_i`、`frame_id_j` 标识两个不同的业务帧号，`pts_cur (M,2)` 属于 i 帧，`pts_nb (M,2)` 属于 j 帧，均为原图带畸变像素。`residual_weights (M,)` 是可选非负残差乘数，默认 1；历史混合图复算时应原样传入其 1 和 0.1 权重。接口按照实际数组重算 `num_matches`，同步过滤两端坐标和权重，保留至少 10 对有效点的边。未知帧号、自环、重复无向边会抛出 `ValueError`。外部点对的描述子匹配和 RANSAC 由提供方完成。
+
+## 返回的 CalibrationResult
+
+| 字段 | 含义及后续用途 |
+|---|---|
+| `cameras[frame_id]` | 二阶段相机字典，含原始 `frame_id`、CPU float64 `K (3,3)`、`w2c (4,4)`、逐帧 `dist_coeffs (C,)`、`camera_params (3,)`。后者依次为垂直视场角、pan、tilt，全部用弧度。 |
+| `cameras[frame_id]["gbpts_3d"]` | `(N,3)`，按最终长宽计算的物理世界坐标，行序与该帧输入地标一致。 |
+| `cameras[frame_id]["line_samples"]` | 实际参加第二阶段拟合的标线名 → `(P,2)` 原图像素，包括中圈。该帧无可用白漆时为空字典。 |
+| `pitch_length_m`、`pitch_width_m` | 本批共享的物理场长、场宽，单位米。下游用它们定位边线、禁区和固定广告。 |
+| `tripod_params`、`distort_params` | 共享机位及 roll 的 `(4,)` 数组、共享畸变多项式 `(C,P)`。逐帧 k 值满足 `np.polyval(distort_params[c], K[0,0] / H)`。 |
+| `matches` | 实际安装到能量函数的帧对列表。每项包含原始两端帧号、过滤后的两端坐标、逐点残差乘数和点数，可直接作为下次同输入复算的 `matches`。 |
+| `stage1`、`stage2` | 求解报告。含 `nfev`、`njev`、`block_costs`、`observations`、`global_reprojection_px`（全局点平均欧氏像素误差）、`sift_bidirectional_px`（共享光心下双向对应点的平均欧氏像素误差）。`block_costs` 是加权代价。 |
+| `timing` | 秒。包括 `matching_seconds`（含图的最终过滤与组装）、`stage1_solve_seconds`、`detection_wall_seconds`、`stage2_solve_seconds` 和整个调用的 `total_wall_seconds`。总时间另含输入整理、初始化和结果组装。 |
+
+调用同步返回完整批次。输入形状、遮罩尺寸、帧号关系无效，或数据缺少约束共享长宽的观测时会抛出异常；求解未收敛时抛出 `RuntimeError`。宿主在成功返回后整体替换该机位的标定结果。调用过程中保持解码缓冲区稳定，返回后可以释放本批原图和 SIFT 描述子。
+
+## 在内存中接入 VirtualAds
+
+下面的例子消费已准备好的渲染业务包。构造该包时，先用本帧二阶段相机和最终场长、场宽更新广告版位的 `bbox` 和 `m_inv`。球场平面到无畸变像素的矩阵为 `K @ w2c[:3, [0, 1, 3]]`，`m_inv` 将广告 ROI 局部坐标映射到素材像素。原图交给渲染器做一次畸变映射。[render_img 字段定义](https://github.com/adshhzy/VirtualAds/blob/main/docs/RENDER_IMG.md)
+
+```python
+def render_calibrated_keyframe(result, renderer, packet, frame_bgr, imgs_raw):
+    camera = result.cameras[packet["frame_id"]]
+    packet = dict(packet, K=camera["K"], w2c=camera["w2c"],
+                  dist_coeffs=camera["dist_coeffs"])
+    return renderer.render_img(packet, frame_bgr, imgs_raw)
+```
+
+广告上的白线保留使用白线分割模块的 `process_projected` 生成保护 alpha。使用相同相机把端点投到去畸变画面，再将 alpha 映射回原图，随前景遮罩参加渲染。`line_samples` 用于标定残差和复核。若直接调用 OpenCV 的 `projectPoints`，可将返回的一项或两项径向系数补零至五项；传给 `render_img` 的是该帧原有的 `dist_coeffs`。
+
+返回的相机只覆盖本批 ID。对后续视频帧，宿主提供该帧的 `[fovy,pan,tilt]`，可用 `utils.parse_params((H,W), ptz_rad, result.tripod_params, result.distort_params)` 生成其 `K,w2c,dist_coeffs`。离散关键帧单独回放时，每帧前调用 `renderer.reset_history()`；连续视频沿用该路的相机历史。
+
+同进程 GPU 联调使用 Python 3.12、NumPy 2.2.6、SciPy 1.18.1、OpenCV 5.0.0、PyTorch 2.9.1+cu128 和 triton-windows 3.5.1.post24。渲染器单独部署的锁文件固定 NumPy 2.5.2，复现本页逐元素基准时请在联合环境选用 2.2.6。此次固定版位使用 `RenderOptions(frame_layout="HWC", ad_layout="HWC", warp_align_corners=True, distortion_align_corners=True)`。
+
+## 文件 CLI 与历史缓存
+
+复现已归档的磁盘结果时，在项目根目录运行文件 CLI。本场原始 NPY 含 CUDA 张量，读取它们需要相应的 PyTorch 环境。数值 Jacobian 使用 SciPy 的差分实现，升级 SciPy 后应重新核对数值。
 
 | 输入 | 约定 |
 |---|---|
 | 数据根目录 | `warmup_frames_dir/*.npy` 保存逐帧记录。用记录内的 `index` 关联 `warmup_frames/{index:05d}.png`；文件排序号和图像帧号可能不同。并行检测入口使用 `bboxes`，上游若仅提供 `bbox`，需先规范化为原图 xyxy 框。 |
 | 准备好的求解输入目录 | 包含 `analysis/solver_benchmark/problem.npy` 和 `model.json`。本场可使用 `joint_refine_result_cached_sift/prepared_source`。这是已有缓存的接入点，普通图片目录不能代替它。只加载可信的 NumPy 对象文件。 |
-| 求解输入契约 | `frame_ids` 决定相机顺序；`estimate_kwargs` 包含全局三维/二维点、地标 ID、相机和镜头初值、匹配图及能量设置；`loc_residual_weights` 与每条边的点序一致；`pitch_width_options` 指定共享长宽模式、初值和边线权重。模型 JSON 中的 `match_result`、`match_sha256` 记录匹配来源。生成此格式可参考 [准备缓存的实现](../analysis/run_cached_sift.py)。 |
+| 求解输入契约 | `frame_ids` 决定相机顺序；`estimate_kwargs` 包含全局三维/二维点、地标 ID、相机和镜头初值、匹配图及能量设置；`loc_residual_weights` 与每条边的点序一致；`pitch_width_options` 指定共享长宽模式、初值和边线权重。模型 JSON 中的 `match_result`、`match_sha256` 记录匹配来源。生成此格式可参考 [准备缓存的实现](../analysis/matching/run_cached_sift.py)。 |
 
 新比赛需由上游提供相应观测和初值。本场匹配取自 NPY 的缓存 SIFT，按相机朝向及球场重叠选邻帧，过滤人物和转播遮罩。匹配点使用原始带畸变像素。球场中心为坐标原点，长度沿 x、宽度沿 y，单位米；`w2c` 从世界系变换到相机系。各帧有自己的焦距和畸变值，畸变曲线系数、机位和 roll 共享。长宽变化时全局点和白线的世界坐标随模板更新。
 
-## 运行与系统消费
+### 运行文件 CLI
 
 以下 PowerShell 示例使用三个显式路径。替换为部署位置；输出目录须尚不存在。
 
@@ -35,23 +150,20 @@ python analysis/run_two_stage.py raw_original --out $out --detection-workers 4
 | `stage2/model.json`、`sampling.json` | 记录拟合能量、观测数、实际采样及迭代计数。生成覆盖图时使用同一次运行的求解缓存和相机文件。 |
 | `timing.json` | 读取 `total_wall_seconds` 与 `detection_wall_seconds`。并行 worker 的逐帧计算时间有重叠。 |
 
-## 对接 VirtualAds 渲染器
-
-宿主的 [ImageRenderer.render_img 接口](https://github.com/adshhzy/VirtualAds/blob/fc64c198c0c5858285038cde3c43781ab655d36e/docs/RENDER_IMG.md) 从 `data_dict` 读取 CPU 数组 `K`、`w2c`、`dist_coeffs`。对于已标定的关键帧，可在宿主已有的广告和素材配置上覆盖这三个字段。调用者需要提供与标定像素尺寸一致的原图和本场比赛的帧号。
-
-```python
-records = np.load(result_dir / "refined_frames.npy", allow_pickle=True)
-cameras = {int(row["frame_id"]): row for row in records}  # 场次初始化时建立
-camera = cameras[frame_id]
-packet = dict(data_dict)
-packet.update({key: camera[key] for key in ("K", "w2c", "dist_coeffs")})
-result = renderer.render_img(packet, frame, imgs_raw)
-```
-
-这个映射仅覆盖离线关键帧。其他视频帧的 PTZ 和焦距需要由宿主逐帧估计，并按其焦距计算畸变。接线验收时，用同一关键帧做白线投影叠图，检查图像缩放、相机方向及畸变符号。这一段给出字段映射，实际 GPU 广告合成仍需在宿主环境联调。
-
 ## 验收
 
 先运行 `python -m unittest discover -s tests -v`。有比赛数据时，在相同准备缓存上比较 `raw_original` 和 `mount_plus` 两组。核对二阶段全部帧号、采样坐标、参数、nfev/njev、各标线与中圈的原图像素误差、全局点及 SIFT 双向误差。已有 52 帧对照中，局部差分与全量差分得到逐元素一致的结果。正常组局部差分实测 31.99 秒，使用独立四子进程对照；另一轮原进程池与全量差分耗时 33.17 秒。耗时依赖硬件和工作进程传输方式。
 
-历史复现实验使用固定的数据、初值和本机目录；`analysis/run_partial_jacobian_study.py` 属于这种实验入口。接入其他系统时使用上面的显式路径入口，并由宿主负责准备输入和持久化结果。
+2026-11-11 内存接口验收使用同一正常初值、37 个复核交点、原始人员框及本场转播遮罩。已有匹配和缓存 SIFT 两条路径都复现 52 帧、823 个全局点、239 条边、15,316 对 SIFT 对应和 939 个标线采样点。两阶段 nfev/njev 分别为 6/6 和 12/7。两种调用与原文件基准逐元素比较，相机矩阵、逐帧畸变和 PTZ、共享参数、全局物理坐标、匹配端点及权重、逐线采样坐标全部相等。最终场长 102.88239061885001 m，场宽 65.27380389387136 m。四个检测进程下的单次调用墙钟分别为 21.53 s 和 43.09 s。后者使用预加载的 CUDA SIFT LightGlue，内含 21.77 s 的匹配及图组装。两项都从输入已在内存时开始计时。
+
+在同一 Python 进程中将返回值接入 RTX 4090 渲染和中场线、两侧禁区线的白线保护。52 张 1920×1080 广告合成图与原文件回放逐像素相等，包括 39934 和四个 52xxx 关键帧。
+
+使用同一批匹配，将机位初值加 `[3 m, 8 m, 3 m, 0.3°]` 后复算 52 帧，得到 951 个白线采样点。两阶段 nfev/njev 为 7/7 和 12/5，耗时 20.04 s。采样、相机与共享参数均逐元素复现对应的机位扰动文件基准。
+
+### 独立匹配的 52 帧对照
+
+从原记录取缓存 SIFT 与 `bbox`，把本场台标、字幕遮罩单独传给 `sift_mask`。在 RTX 4090 上复用已加载的 LightGlue，单次匹配耗时 21.35 s。对照改动前自动流程的 `result.matches` 和归档的 `joint_refine_result_cached_sift/matching/hybrid/h10.npy`，均得到 239 个帧对、15,316 对对应点。其中 7,431 对权重为 1，7,885 对权重为 0.1。
+
+逐帧对、逐行比较，帧号、顺序、点数全部相同，两端坐标最大差为 0 px，权重最大差为 0。30,632 个匹配端点中命中人员框或图形遮罩的为 0。把返回列表直接传入两阶段估计后，52 帧相机、共享参数、939 个白线采样点和两阶段迭代次数均与改动前自动流程一致。
+
+同机使用默认调用 `match_keyframes(frames)` 再次验证，本地权重已缓存，耗时 21.81 s，得到相同的匹配列表。将列表用于机位正向扰动组，得到 951 个白线采样点，两阶段 nfev/njev 为 7/7 和 12/5，52 帧相机与该组归档相机逐元素相等。

@@ -9,6 +9,7 @@ import csv
 import hashlib
 import importlib
 import importlib.util
+import runpy
 import inspect
 import json
 import os
@@ -29,6 +30,11 @@ VARIANTS = ('baseline', 'optimized')
 CRITICAL_MODULES = ('utils', 'soccer_lsd', 'joint_refine_estimate', 'shared_pitch_width',
                     'analysis.run_two_stage', 'analysis.solver_benchmark', 'analysis.calibration_cache',
                     'analysis.initialization_study', 'analysis.end_to_end_initialization', 'pitch_geometry')
+
+
+def current_sources():
+    # prepare() also runs from a copied harness, outside the project import path.
+    return runpy.run_path(str(PROJECT / "joinestimate/sources.py"))["TWO_STAGE_SOURCES"]
 
 
 def digest(path):
@@ -106,10 +112,7 @@ def prepare(out, variant):
         snapshot = root/'run_record'
         origin = PUBLISHED/'run_record' if current == 'baseline' else PROJECT
         hashes = {}
-        names = list(original_plan['source_hashes'])
-        worker_module = 'analysis/parallel_paint_detection.py'
-        if current == 'optimized' and worker_module not in names:
-            names.append(worker_module)
+        names = original_plan['source_hashes'] if current == 'baseline' else current_sources()
         for name in names:
             old_sha = original_plan['source_hashes'].get(name)
             source = origin/name
@@ -135,7 +138,7 @@ def prepare(out, variant):
     support.mkdir(exist_ok=True)
     helper = support/'straight_projection_errors.py'
     if not helper.exists():
-        shutil.copyfile(PROJECT/'analysis/straight_projection_errors.py', helper)
+        shutil.copyfile(PROJECT/'analysis/lines/straight_projection_errors.py', helper)
     script_copy = out/'run_runtime_optimization.py'
     if not script_copy.exists():
         shutil.copyfile(__file__, script_copy)
@@ -200,7 +203,14 @@ def bootstrap(out, variant, cpu):
 
 def audit_imports(snapshot):
     loaded = {}
-    for name in CRITICAL_MODULES:
+    modules = CRITICAL_MODULES
+    if (snapshot / 'joinestimate/solver/problem.py').is_file():
+        modules = ('utils', 'soccer_lsd', 'joint_refine_estimate', 'analysis.run_two_stage',
+                   'joinestimate.solver.shared_pitch_width', 'joinestimate.solver.problem',
+                   'joinestimate.solver.calibration_cache', 'joinestimate.geometry.pitch_geometry',
+                   'joinestimate.detection.parallel_paint_detection', 'analysis.stages.initialization_study',
+                   'analysis.stages.end_to_end_initialization')
+    for name in modules:
         module = sys.modules[name]
         path = Path(module.__file__).resolve()
         if not path.is_relative_to(snapshot):
@@ -238,7 +248,7 @@ def worker(out, variant, case, cpu, probe=False):
         print(json.dumps(dict(variant=variant, probe='passed', **environment)), flush=True)
         return
     import cv2
-    import shared_pitch_width as solver
+    solver = sys.modules[pipeline.fit.__module__]
     records = []
     original = solver.least_squares
 
@@ -380,8 +390,13 @@ def stats(values):
 
 def pixel_metrics(folder, sample_cache, helper):
     import numpy as np
-    from pitch_geometry import global_world, segment_world, circle_world
-    from projected_circle import normal_pixel_distance
+    # compare() has already isolated the baseline snapshot, which can have either layout.
+    if 'joinestimate.geometry.pitch_geometry' in sys.modules:
+        from joinestimate.geometry.pitch_geometry import global_world, segment_world, circle_world
+        from joinestimate.solver.projected_circle import normal_pixel_distance
+    else:
+        from pitch_geometry import global_world, segment_world, circle_world
+        from projected_circle import normal_pixel_distance
     from utils import project, unproject
     model=read_json(folder/'model.json')
     cameras={int(c['frame_id']):c for c in np.load(folder/'refined_frames.npy',allow_pickle=True)}

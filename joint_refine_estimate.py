@@ -26,7 +26,6 @@ import glob
 import hashlib
 import json
 import os
-import shutil
 from collections import Counter
 from pathlib import Path
 
@@ -39,10 +38,10 @@ from tqdm import tqdm
 
 from utils import estimate, project, unproject, compute_reprojection_error, correct_legacy_keypoint_51
 from soccer_lsd import SoccerLSD
-from analysis.calibration_cache import save_solver_cache
-from corner_constraints import make_tripod_prior, read_corner_readings, replace_corner_observations
-from pitch_geometry import LENGTH_BOUNDS, NOMINAL_LENGTH_M, PITCH_GEOMETRY_VERSION, validate_pitch_length
-from sift_occlusions import clean_match_records, frame_occlusions, resolve_mask_dir
+from joinestimate.solver.calibration_cache import save_solver_cache
+from joinestimate.solver.corner_constraints import make_tripod_prior, read_corner_readings, replace_corner_observations
+from joinestimate.geometry.pitch_geometry import LENGTH_BOUNDS, NOMINAL_LENGTH_M, PITCH_GEOMETRY_VERSION, validate_pitch_length
+from joinestimate.matching.sift_occlusions import clean_match_records, frame_occlusions, resolve_mask_dir
 
 
 def loc_reproj_error(loc_matching_dict, K_list, w2c_list, dist_coeffs_list, *, rotation_only=False):
@@ -407,7 +406,8 @@ def main():
     width_report = None
     width_extra = None
     if width_requested:
-        from shared_pitch_width import SOURCE_FILES, file_digest, fit, frozen_near_rows, write_fit
+        from joinestimate.sources import SOLVER_SOURCES as SOURCE_FILES, file_digest, freeze_sources
+        from joinestimate.solver.shared_pitch_width import fit, frozen_near_rows, write_fit
         width_saved = dict(frame_ids=frame_ids, estimate_kwargs=estimate_kwargs, lower_sampling=args.lower_sampling)
         if loc_weights is not None:
             width_saved["loc_residual_weights"] = loc_weights
@@ -417,13 +417,10 @@ def main():
                              near_weight=args.near_weight, max_nfev=args.max_nfev)
         source_dir = Path(__file__).resolve().parent
         snapshot = Path(args.out_dir) / "run_record/fitted_source"
-        for name in SOURCE_FILES:
-            target = snapshot / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source_dir / name, target)
+        hashes = freeze_sources(source_dir, snapshot, SOURCE_FILES)
         width_extra = dict(pitch_width_options=width_options, pitch_geometry_version=PITCH_GEOMETRY_VERSION,
                            near_weight_reference=frozen_near_rows(width_saved),
-                           solver_sources_sha256={k: file_digest(snapshot / k) for k in SOURCE_FILES})
+                           solver_sources_sha256=hashes)
         width_saved.update(width_extra)
         if loc_weights is not None:
             width_extra["loc_residual_weights"] = loc_weights

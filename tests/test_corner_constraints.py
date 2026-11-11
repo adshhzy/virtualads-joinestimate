@@ -2,8 +2,8 @@ import unittest
 
 import numpy as np
 
-from analysis.solver_benchmark import OfflineProblem, residual_row_structure
-from corner_constraints import make_tripod_prior, replace_corner_observations, tripod_prior_residual
+from joinestimate.solver.problem import OfflineProblem, residual_row_structure
+from joinestimate.solver.corner_constraints import make_tripod_prior, replace_corner_observations, tripod_prior_residual
 from utils import loss_func_offline
 
 

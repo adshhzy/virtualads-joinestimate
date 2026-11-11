@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,12 +15,12 @@ import numpy as np
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
-sys.path.insert(1, str(PROJECT / "analysis"))
-from analysis.calibration_cache import CACHE_PATH
+from joinestimate.sources import freeze_sources
+from joinestimate.solver.calibration_cache import CACHE_PATH
 from joint_refine_estimate import load_sift_graph, load_warmup_data
-from pitch_geometry import LENGTH_BOUNDS, NOMINAL_LENGTH_M, NOMINAL_WIDTH_M, PITCH_GEOMETRY_VERSION, validate_pitch_length
-from shared_pitch_width import NEAR_GAINS, SOURCE_FILES, file_digest, fit, frozen_near_rows, write_fit
-from sift_occlusions import frame_occlusions, resolve_mask_dir, valid_matches
+from joinestimate.geometry.pitch_geometry import LENGTH_BOUNDS, NOMINAL_LENGTH_M, NOMINAL_WIDTH_M, PITCH_GEOMETRY_VERSION, validate_pitch_length
+from joinestimate.solver.shared_pitch_width import NEAR_GAINS, SOURCE_FILES, file_digest, fit, frozen_near_rows, write_fit
+from joinestimate.matching.sift_occlusions import frame_occlusions, resolve_mask_dir, valid_matches
 
 DATA = Path("D:/work_data/virtualAds_data")
 V4 = DATA / "joint_refine_result_corners_v4"
@@ -110,7 +109,7 @@ def prepare(args):
     if "near_weight_reference" not in saved:
         saved["near_weight_reference"] = frozen_near_rows(saved)
     if args.condition == "held":
-        from analysis.spatial_width_validation import holdout
+        from analysis.geometry.spatial_width_validation import holdout
         holdout(saved)
     elif args.condition == "full":
         saved["heldout_audit"] = dict(condition="full", excluded_global=0, excluded_sift_matches=0, excluded_lines=0)
@@ -144,13 +143,14 @@ def run(args):
         cache_path.parent.mkdir(parents=True)
         sources = [*SOURCE_FILES, "analysis/run_shared_width.py"]
         if args.condition == "held":
-            sources.append("analysis/spatial_width_validation.py")
+            sources.extend((
+                "analysis/geometry/spatial_width_validation.py", "analysis/geometry/geometry_probe_common.py",
+                "analysis/geometry/score_geometry_probe.py", "analysis/geometry/mount_probe.py",
+                "analysis/lines/straight_projection_errors.py", "analysis/circle/center_circle_metrics.py",
+                "analysis/lsd_audit/audit_stripes.py", "joinestimate/geometry/pitch_result.py",
+            ))
         snapshot = root / "run_record/fitted_source"
-        for filename in sources:
-            path = snapshot / filename
-            path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(PROJECT / filename, path)
-        source_hashes = {k: file_digest(snapshot / k) for k in sources}
+        source_hashes = freeze_sources(PROJECT, snapshot, sources)
         saved["solver_sources_sha256"] = source_hashes
         np.save(cache_path, saved)
         result, report, rows = fit(saved, **saved["pitch_width_options"])

@@ -5,12 +5,15 @@ import shutil
 import subprocess
 import sys
 
-from run_parallel_batch_study import DATA, WORKER_CPUS, load_harness, prepare
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from analysis.run_parallel_batch_study import DATA, WORKER_CPUS, load_harness, prepare
 
 
 PREVIOUS = DATA / 'runtime_parallel_batch' / 'optimized'
 OUT = DATA / 'runtime_partial_jacobian' / 'paired_runs'
-JACOBIAN_MODULE = 'analysis/partial_numeric_jacobian.py'
+JACOBIAN_MODULE = 'joinestimate/solver/partial_numeric_jacobian.py'
 
 
 def main():
@@ -23,7 +26,7 @@ def main():
     out = args.out.resolve()
     harness = load_harness(out)
     if args.step == 'prepare':
-        source = Path(__file__).with_name('independent_paint_workers.py')
+        source = Path(__file__).resolve().parent / 'performance/independent_paint_workers.py'
         frozen = out/'audit_support'/source.name
         frozen.parent.mkdir(exist_ok=True)
         if not frozen.exists():

@@ -1,4 +1,6 @@
 import hashlib
+import subprocess
+import sys
 import unittest
 from argparse import Namespace
 from pathlib import Path
@@ -7,11 +9,27 @@ from tempfile import TemporaryDirectory
 import cv2
 import numpy as np
 
-from analysis.calibration_cache import input_fingerprint
+from joinestimate.solver.calibration_cache import input_fingerprint
+from joinestimate.sources import TWO_STAGE_SOURCES, freeze_sources
 from analysis.run_shared_width import prepare
 
 
 class SiftReplayTests(unittest.TestCase):
+    def test_two_stage_snapshot_can_import_without_the_checkout(self):
+        project = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory() as temporary:
+            snapshot = Path(temporary)
+            hashes = freeze_sources(project, snapshot, TWO_STAGE_SOURCES)
+            self.assertEqual(set(hashes), set(TWO_STAGE_SOURCES))
+            subprocess.run(
+                [sys.executable, "-I", "-B", "-c",
+                 "import sys; sys.path.insert(0, sys.argv[1]); "
+                 "from analysis.run_two_stage import fit, measure_frames; "
+                 "from joinestimate.solver.partial_numeric_jacobian import PartialNumericJacobian",
+                 str(snapshot)],
+                cwd=snapshot, check=True, capture_output=True, text=True,
+            )
+
     def test_v4_cache_and_replacement_filter_both_endpoints_before_edge_threshold(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

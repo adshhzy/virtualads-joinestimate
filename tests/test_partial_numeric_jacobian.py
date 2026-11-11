@@ -6,9 +6,9 @@ from scipy.optimize._numdiff import approx_derivative
 from scipy.sparse import csr_matrix, hstack
 
 import utils
-from analysis.partial_numeric_jacobian import PartialNumericJacobian
-from analysis.solver_benchmark import OfflineProblem
-from shared_pitch_width import WidthGeometry
+from joinestimate.solver.partial_numeric_jacobian import PartialNumericJacobian
+from joinestimate.solver.problem import OfflineProblem
+from joinestimate.solver.shared_pitch_width import WidthGeometry
 
 
 class PartialJacobianTests(unittest.TestCase):
@@ -80,7 +80,7 @@ class PartialJacobianTests(unittest.TestCase):
         self.assertIsNone(self.problem.sift_batch)
         # A singleton column group affecting frame 0 will select only its
         # float64 edge. It must still use the full graph's per-edge arithmetic.
-        with patch('analysis.partial_numeric_jacobian.group_columns', return_value=np.arange(len(self.x))), \
+        with patch('joinestimate.solver.partial_numeric_jacobian.group_columns', return_value=np.arange(len(self.x))), \
                 patch.object(utils, 'prepare_sift_batch', side_effect=AssertionError('Unexpected subset batching')):
             self.partial = PartialNumericJacobian(self.problem, self.pattern, self.scales,
                                                   self.bounds, self.unpack)

@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from center_circle_sampling import visible_circle_samples
+from joinestimate.detection.center_circle_sampling import visible_circle_samples
 
 
 class VisibleCircleSamplesTest(unittest.TestCase):

@@ -5,7 +5,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from analysis.parallel_paint_detection import measure_frames, validate_workers
+from joinestimate.detection.parallel_paint_detection import measure_frames, validate_workers
 from soccer_lsd import SoccerLSD, project
 
 
