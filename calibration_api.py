@@ -1,6 +1,7 @@
 """In-memory keyframe SIFT matching and two-stage PTZ calibration."""
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from os import PathLike
 from time import perf_counter
 from typing import Any, NotRequired, TypedDict
 
@@ -226,12 +227,14 @@ def calibrate_keyframes(
     matches: Sequence[SiftMatch] | None = None, distort_init: ArrayLike | None = None,
     reviewed_corners: Sequence[ReviewedCorner] = (), pitch_length_m: float = 105.,
     pitch_width_m: float = 68., detection_workers: int = 4, device: str | None = None,
-    matcher=None,
+    matcher=None, export_dir: str | PathLike[str] | None = None,
 ) -> CalibrationResult:
-    """Fit a batch from one PTZ mount. All observations, images and results stay in memory.
+    """Fit a batch from one PTZ mount and optionally export a visualization snapshot.
 
     Supply native image_bgr on each warmup record and either matches or cached loc_feats.
     Results are keyed by the original frame ID. See docs/INTEGRATION.md for units and schemas.
+    export_dir writes calibration_viz.zip for viz_compare_frames.py --export_dir after fitting.
+    Omitting it performs no visualization I/O. Export time is reported separately from fit time.
     """
     start = perf_counter()
     validate_workers(detection_workers, None)
@@ -299,6 +302,13 @@ def calibrate_keyframes(
     timing = dict(matching_seconds=matching_seconds, stage1_solve_seconds=stage1["solve_seconds"],
                   detection_wall_seconds=detection_seconds, stage2_solve_seconds=stage2["solve_seconds"],
                   total_wall_seconds=perf_counter()-start)
-    return CalibrationResult(cameras=cameras, pitch_length_m=length, pitch_width_m=width,
-                             tripod_params=tripod, distort_params=polynomial, matches=clean,
-                             stage1=stage1, stage2=stage2, timing=timing)
+    result = CalibrationResult(cameras=cameras, pitch_length_m=length, pitch_width_m=width,
+                               tripod_params=tripod, distort_params=polynomial, matches=clean,
+                               stage1=stage1, stage2=stage2, timing=timing)
+    if export_dir is not None:
+        from joinestimate.viz_export import write_viz_export
+
+        export_start = perf_counter()
+        write_viz_export(export_dir, batch, saved, warm, result)
+        timing["export_seconds"] = perf_counter() - export_start
+    return result

@@ -169,10 +169,15 @@ class InitKeyFrameOnlineProcess(Process):
             curve = (np.atleast_2d(self.init_distort_params)
                      if self.config.init_distort_params is not None and np.size(self.init_distort_params) else None)
             workers = 1 if current_process().daemon else getattr(self.config, 'joint_detection_workers', 4)
+            export_root = getattr(self.config, 'joinestimate_export_dir', None)
+            # Each online initialization round has its own checkpoint and visualization archive.
+            export_options = {}
+            if export_root:
+                export_options['export_dir'] = Path(export_root) / Path(tripod_params_checkpoint).stem
             result = calibrate_keyframes(
                 frames, tripod_init=self.init_tripod_params, distort_init=curve,
                 device=self.device if torch.cuda.is_available() else 'cpu',
-                detection_workers=workers,
+                detection_workers=workers, **export_options,
             )
             cameras = [result.cameras[int(fid)] for fid in frame_id_list]
             K_list = [cam['K'] for cam in cameras]

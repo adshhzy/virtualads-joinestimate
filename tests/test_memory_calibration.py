@@ -1,8 +1,15 @@
+import csv
+import json
+import sys
 import unittest
 from contextlib import ExitStack
 from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from zipfile import ZipFile
 
+import cv2
 import numpy as np
 
 from calibration_api import calibrate_keyframes, match_keyframes
@@ -96,7 +103,7 @@ class InMemoryCalibrationTests(unittest.TestCase):
         frames, tripod, match = make_inputs()
         original_world = frames[0]["gbpts_3d"].copy()
         with ExitStack() as scope:
-            for name in ("numpy.load", "numpy.save", "numpy.savez", "cv2.imread", "cv2.imwrite",
+            for name in ("numpy.load", "numpy.save", "numpy.savez", "cv2.imread", "cv2.imwrite", "cv2.imencode",
                          "calibration_api._match_features"):
                 scope.enter_context(patch(name, side_effect=AssertionError(name)))
             result = calibrate_keyframes(frames, tripod_init=tripod, matches=[match],
@@ -128,3 +135,88 @@ class InMemoryCalibrationTests(unittest.TestCase):
         ):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 calibrate_keyframes(batch, tripod_init=tripod, matches=records, detection_workers=1)
+
+    def test_export_replays_exact_solver_observations_without_source_files(self):
+        from viz_compare_frames import main as render
+
+        frames, tripod, match = make_inputs()
+        frames[0]["image_bgr"][12:15, 24:31] = [17, 104, 223]
+        for key in ("kpidx", "gbpts_3d", "gbpts_2d"):
+            frames[1][key] = frames[1][key][:0]
+        # A reviewed pixel distinguishes solver input from the detector's raw global prediction.
+        i = list(frames[0]["kpidx"]).index(1)
+        corner = dict(frame=91000, key_id=1, target=frames[0]["gbpts_3d"][i],
+                      paint=frames[0]["gbpts_2d"][i] + [.25, -.125])
+        line = np.array([[0., -34., 0.], [0., 34., 0.]])
+        xyz = np.array([[0., -5., 0.], [0., 0., 0.], [0., 5., 0.]])
+        pixels = project(xyz, frames[0]["K"], frames[0]["w2c"], frames[0]["dist_coeffs"])
+        marks = {"Middle line": {"2d_pts": pixels, "3d_line": line}}
+        with TemporaryDirectory() as directory:
+            folder = Path(directory) / "capture"
+            with patch("calibration_api.measure_frames", return_value=[(marks, {}, {}), ({}, {}, {})]):
+                result = calibrate_keyframes(frames, matches=[match], tripod_init=tripod,
+                                             distort_init=[[0.]], detection_workers=1,
+                                             reviewed_corners=[corner], export_dir=folder)
+            archive_path = folder / "calibration_viz.zip"
+            with ZipFile(archive_path) as capture:
+                obs = json.loads(capture.read("observations.json"))
+                stored, other = obs["frames"]
+                self.assertEqual([stored["frame_id"], other["frame_id"]], [91000, 71])
+                np.testing.assert_array_equal(stored["global"]["pts2d"][i], corner["paint"])
+                self.assertAlmostEqual(stored["global"]["observation_weights"][i], np.sqrt(2.))
+                np.testing.assert_array_equal(stored["marks"]["Middle line"]["2d_pts"], pixels)
+                np.testing.assert_array_equal(stored["gbpts_3d"], result.cameras[91000]["gbpts_3d"])
+                saved_match, = obs["matches"]
+                for key in ("frame_id_i", "frame_id_j", "pts_cur", "pts_nb", "residual_weights"):
+                    np.testing.assert_array_equal(saved_match[key], result.matches[0][key])
+                for frame, saved in zip(frames, obs["frames"]):
+                    fid = frame["frame_id"]
+                    image = cv2.imdecode(np.frombuffer(capture.read(f"frames/{fid:05d}.png"), np.uint8),
+                                         cv2.IMREAD_COLOR)
+                    np.testing.assert_array_equal(image, frame["image_bgr"])
+                    for key in ("K", "w2c", "dist_coeffs"):
+                        np.testing.assert_array_equal(saved["initial"][key], frame[key])
+                        np.testing.assert_array_equal(saved["refined"][key], result.cameras[fid][key])
+
+            relocated = Path(directory) / "moved"
+            folder.rename(relocated)
+            gallery = Path(directory) / "review"
+            args = ["viz_compare_frames.py", "--export_dir", str(relocated), "--out_dir", str(gallery)]
+            with patch.object(sys, "argv", args), patch("viz_compare_frames.SoccerLSD",
+                                                       side_effect=AssertionError("re-detected lines")):
+                render()
+            rows = json.loads((gallery / "frames.json").read_text(encoding="utf-8"))["frames"]
+            self.assertEqual([row["frame_id"] for row in rows], [71, 91000])
+            self.assertEqual(rows[0]["global_count"], 0)
+            self.assertIsNone(rows[0]["after_px"])
+            self.assertEqual(rows[1]["markings"], {"Middle line": 3})
+            self.assertEqual(rows[1]["sift_observations"], 12)
+            self.assertTrue((gallery / "sift_pairs.html").is_file())
+            for row in rows:
+                self.assertTrue((gallery / row["distorted"]).is_file())
+                self.assertTrue((gallery / row["undistorted"]).is_file())
+            with (gallery / "line_observations.csv").open(encoding="utf-8-sig", newline="") as stream:
+                observed = [[float(row["x_distorted_px"]), float(row["y_distorted_px"])]
+                            for row in csv.DictReader(stream)]
+            np.testing.assert_array_equal(observed, pixels)
+
+    def test_failed_export_preserves_previous_bundle_and_unrelated_files(self):
+        frames, tripod, match = make_inputs()
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            archive = folder / "calibration_viz.zip"
+            archive.write_bytes(b"previous complete export")
+            note = folder / "user.txt"
+            note.write_bytes(b"keep")
+            with patch("cv2.imencode", side_effect=OSError("encoder unavailable")), self.assertRaises(OSError):
+                calibrate_keyframes(frames, matches=[match], tripod_init=tripod, distort_init=[[0.]],
+                                    detection_workers=1, export_dir=folder)
+            self.assertEqual(sorted(folder.iterdir()), sorted([archive, note]))
+            self.assertEqual(archive.read_bytes(), b"previous complete export")
+            self.assertEqual(note.read_bytes(), b"keep")
+            calibrate_keyframes(frames, matches=[match], tripod_init=tripod, distort_init=[[0.]],
+                                detection_workers=1, export_dir=folder)
+            with ZipFile(archive) as completed:
+                self.assertIsNone(completed.testzip())
+                self.assertIn("observations.json", completed.namelist())
+            self.assertEqual(note.read_bytes(), b"keep")

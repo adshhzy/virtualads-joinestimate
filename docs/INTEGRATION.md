@@ -37,6 +37,7 @@ def calibrate_warmup(records, images_by_id, graphics_by_id, tripod,
 | `distort_init` | 可选 `(C,P)`，一行是 k1，多一行是 k2。每行有 P 个按降幂排列的系数，变量是 `fx / H`。省略时从逐帧初值拟合 k1，最高三次，独立焦距不足四个时降低阶数。 |
 | `pitch_length_m`、`pitch_width_m` | 共享长宽初值，默认 105 m、68 m。两阶段都联合优化，搜索范围分别为 [90,120] m、[60,75] m。 |
 | `matches` | 可选匹配记录序列。传入时逐帧可以省略 `loc_feats`。省略时从原始缓存描述子运行 LightGlue。 |
+| `export_dir` | 可选目录路径（字符串或 `Path`），默认 `None`。指定时，二阶段拟合成功后同步写入 `<export_dir>/calibration_viz.zip`，供 `viz_compare_frames.py` 读取。 |
 | `reviewed_corners` | 默认空。每条包含 `frame`、`key_id`、`target`（标称 XYZ，米）、`paint`（原图 XY，像素）。复核接口支持地标 1、4、5、24、25、28，在该帧已有观测上替换坐标，残差乘数设为 √2。已由上游完成替换的，可直接传逐帧 `pts2d` 和 `observation_weights`。 |
 | `detection_workers` | 1、2 或 4，默认 4。1 在调用进程中处理图像。2、4 使用 spawn 工作进程，按帧通过进程间通信传 BGR 数组，收回采样点。Windows 脚本用 `if __name__ == "__main__":` 保护启动入口。多进程传图会产生内存复制。 |
 | `device`、`matcher` | 仅生成匹配时使用。默认在可用的 CUDA 设备上运行，否则使用 CPU。宿主可传 `device="cuda:0"` 和已在同一设备执行 `.eval()` 的 SIFT LightGlue 实例，复用权重。默认模型遵循 LightGlue 的首次权重下载和缓存机制。 |
@@ -98,6 +99,26 @@ result = calibrate_keyframes(frames, tripod_init=tripod, matches=matches)
 | `timing` | 秒。包括 `matching_seconds`（含图的最终过滤与组装）、`stage1_solve_seconds`、`detection_wall_seconds`、`stage2_solve_seconds` 和整个调用的 `total_wall_seconds`。总时间另含输入整理、初始化和结果组装。 |
 
 调用同步返回完整批次。输入形状、遮罩尺寸、帧号关系无效，或数据缺少约束共享长宽的观测时会抛出异常；求解未收敛时抛出 `RuntimeError`。宿主在成功返回后整体替换该机位的标定结果。调用过程中保持解码缓冲区稳定，返回后可以释放本批原图和 SIFT 描述子。
+
+## 导出一次联合估计的可视化数据
+
+在 VirtualAds 宿主中部署时，解压配套源码包，使用其中的 `joinestimate.calibration_api` 和同版 `viz_compare_frames.py`。[下载在线部署包](../online_integration/joinestimate_online_integration.zip)
+
+```python
+result = calibrate_keyframes(frames, tripod_init=tripod, export_dir="outputs/match01")
+```
+
+从仓库根目录或配套的在线部署目录生成图库：
+
+```bash
+python viz_compare_frames.py --export_dir outputs/match01 --out_dir outputs/match01/gallery
+```
+
+打开 `outputs/match01/gallery/index.html` 查看每帧的初始与最终投影、相机参数、全局点、SIFT 和白线约束点。`sift_pairs.html` 可逐对核对两帧的匹配位置。压缩包按原视频帧号保存无损原图、输入和最终相机、共享机位、畸变曲线、场地尺寸，以及求解实际采用的全局点、过滤后的 SIFT 对应和二阶段白线采样。可把压缩包复制到另一台机器的目录，再对该目录运行同一条命令。绘制时直接使用记录的观测。
+
+同一导出目录对应一个 `calibration_viz.zip`。再次成功导出到该目录会替换这个文件；需要比较多次结果时，为每次调用传不同目录。`result.timing["total_wall_seconds"]` 统计标定耗时，另外通过 `result.timing["export_seconds"]` 读取本次写盘耗时。默认内存调用不产生导出文件。
+
+通过 `InitKeyFrameOnlineProcess` 接入时，可设置 `config.joinestimate_export_dir = "outputs/online"`。宿主按照 checkpoint 文件名分目录，例如首轮导出到 `outputs/online/tripod_params_checkpoint1`。命中已有 checkpoint 时沿用原有短路逻辑，只有实际运行联合优化的轮次会生成归档。
 
 ## 在内存中接入 VirtualAds
 

@@ -1,9 +1,11 @@
 """Render both camera solutions with the fixed line and SIFT observations used by the solver."""
 
 import csv
+from hashlib import sha256
 import json
 import shutil
 from pathlib import Path
+from zipfile import ZipFile
 
 import cv2
 import numpy as np
@@ -51,19 +53,28 @@ def draw_marker(image, xy, is_arc):
             cv2.circle(image, (x, y), 7, color, thickness, cv2.LINE_AA)
 
 
+def _solver_pairs(cache):
+    ids = cache["frame_ids"]
+    return (
+        dict(frame_id_i=ids[i], frame_id_j=ids[j], pts_cur=first, pts_nb=second)
+        for (i, j), (first, second) in (cache["estimate_kwargs"]["loc_matching_dict"] or {}).items()
+    )
+
+
 def solver_matches(cache, selected_ids):
     """Keep solver pair order and sample order, using source frame IDs in all exports."""
-    ids = cache["frame_ids"]
-    height, width = cache["estimate_kwargs"]["resolution"]
+    return _match_views(_solver_pairs(cache), selected_ids, cache["estimate_kwargs"]["resolution"])
+
+
+def _match_views(records, selected_ids, resolution):
+    height, width = resolution
     pairs = []
     endpoints = {fid: [] for fid in selected_ids}
-    for (i, j), (first, second) in (
-        cache["estimate_kwargs"]["loc_matching_dict"] or {}
-    ).items():
-        fid, neighbor = int(ids[i]), int(ids[j])
+    for record in records:
+        fid, neighbor = int(record["frame_id_i"]), int(record["frame_id_j"])
         if fid not in selected_ids and neighbor not in selected_ids:
             continue
-        xy, uv = np.asarray(first), np.asarray(second)
+        xy, uv = np.asarray(record["pts_cur"]), np.asarray(record["pts_nb"])
         if xy.ndim != 2 or xy.shape[1] != 2 or uv.shape != xy.shape:
             raise ValueError(f"Unpaired SIFT observations for {fid}, {neighbor}")
         for frame_id, points in ((fid, xy), (neighbor, uv)):
@@ -85,18 +96,24 @@ def solver_matches(cache, selected_ids):
     return pairs, endpoints
 
 
-def export_pair_gallery(out, frame_dir, pairs):
+def _read_image_file(frame_dir, fid):
+    source = find_frame_path(str(frame_dir), fid)
+    if source is None:
+        raise FileNotFoundError(f"Missing original image for frame {fid}")
+    path = Path(source)
+    return path.name, path.read_bytes()
+
+
+def export_pair_gallery(out, frame_dir, pairs, *, load_image=None):
     from analysis.visualization.sift_pair_gallery import write_pair_gallery
 
     images = {}
     (out / "original_frames").mkdir(exist_ok=True)
     pair_ids = {p[key] for p in pairs for key in ("frame_id_i", "frame_id_j")}
     for fid in sorted(pair_ids):
-        source = find_frame_path(str(frame_dir), fid)
-        if source is None:
-            raise FileNotFoundError(f"Missing original image for SIFT frame {fid}")
-        relative = Path("original_frames") / Path(source).name
-        shutil.copyfile(source, out / relative)
+        name, pixels = load_image(fid) if load_image is not None else _read_image_file(frame_dir, fid)
+        relative = Path("original_frames") / name
+        (out / relative).write_bytes(pixels)
         images[fid] = relative.as_posix()
     with (out / "sift_correspondences.csv").open(
         "w", encoding="utf-8-sig", newline=""
@@ -142,8 +159,6 @@ def field_view(frame, camera, undistorted, pitch_width=68., *, pitch=None):
 
 
 def render_cached_frames(args):
-    from analysis.visualization.frame_gallery import write_gallery
-
     data_dir, frame_dir = Path(args.data_dir), Path(args.frame_dir)
     out = Path(args.out_dir)
     cache = np.load(args.solver_cache, allow_pickle=True).item()
@@ -225,23 +240,67 @@ def render_cached_frames(args):
         raise ValueError(
             "Frame IDs differ between the recorded observations, inputs and refined cameras."
         )
-    selected = list(zip(ids, observations))
-    if args.max_frames is not None:
-        selected = selected[: args.max_frames]
-    pairs, endpoints = solver_matches(cache, {fid for fid, _ in selected})
+    rows = []
+    for fid, marks in zip(ids, observations, strict=True):
+        world, pixels, kpidx = global_by_id[fid]
+        rows.append({"frame_id": fid, "initial": inputs[fid], "refined": refined[fid], "marks": marks,
+                     "global": {"pts3d": world, "pts2d": pixels, "kpidx": kpidx},
+                     "gbpts_3d": fitted_anchors(world, kpidx, pitch)})
+    _render_comparison(out, args.max_frames, rows, _solver_pairs(cache),
+                       cache["estimate_kwargs"]["resolution"], cache["fingerprint"],
+                       (ResultPitch(), init_tripod, init_poly), (pitch, final_tripod, final_poly),
+                       lambda fid: _read_image_file(frame_dir, fid))
+
+
+def render_exported_frames(export_dir, out, max_frames=None):
+    """Render the self-contained online export without re-detecting or re-matching."""
+    from joinestimate.viz_export import ARCHIVE_NAME, FORMAT
+
+    with ZipFile(Path(export_dir) / ARCHIVE_NAME) as archive:
+        encoded = archive.read("observations.json")
+        data = json.loads(encoded)
+        if data.get("format") != FORMAT:
+            raise ValueError(f"Unsupported visualization export format: {data.get('format')!r}")
+        ids = {row["frame_id"] for row in data["frames"]}
+        if len(ids) != len(data["frames"]) or any(type(fid) is not int or fid < 0 for fid in ids):
+            raise ValueError("Exported frames must have unique nonnegative integer IDs")
+        if any(r[key] not in ids for r in data["matches"] for key in ("frame_id_i", "frame_id_j")):
+            raise ValueError("Exported SIFT pair refers to a missing frame")
+
+        def read_image(fid):
+            name = f"{fid:05d}.png"
+            return name, archive.read("frames/" + name)
+
+        def shared(model):
+            return ResultPitch.read(model), model["tripod_params"], model["distort_params"]
+
+        _render_comparison(Path(out), max_frames, data["frames"], data["matches"],
+                           data["resolution"], sha256(encoded).hexdigest(),
+                           shared(data["initial_model"]), shared(data["final_model"]), read_image)
+
+
+def _render_comparison(out, max_frames, rows, records, resolution, fingerprint,
+                       initial_shared, final_shared, load_image):
+    from analysis.visualization.frame_gallery import write_gallery
+
+    initial_pitch, init_tripod, init_poly = initial_shared
+    pitch, final_tripod, final_poly = final_shared
+    selected = rows[:max_frames]
+    pairs, endpoints = _match_views(records, {r["frame_id"] for r in selected}, resolution)
     for view in ("distorted", "undistorted"):
         for suffix in ("", "_sift", "_no_sift"):
             (out / f"{view}{suffix}").mkdir(parents=True, exist_ok=True)
     frames = []
     point_rows = []
     camera_log = []
-    for fid, obs in tqdm(selected, desc="Rendering observed constraints"):
-        frame_path = find_frame_path(str(frame_dir), fid)
-        if frame_path is None:
-            raise FileNotFoundError(f"Missing image for frame {fid}")
-        image = cv2.imread(str(frame_path))
+    for source in tqdm(selected, desc="Rendering observed constraints"):
+        fid, obs = source["frame_id"], source["marks"]
+        name, encoded = load_image(fid)
+        image = cv2.imdecode(np.frombuffer(encoded, np.uint8), cv2.IMREAD_COLOR)
         if image is None:
-            raise OSError(f"Could not decode {frame_path}")
+            raise OSError(f"Could not decode {name}")
+        if image.shape[:2] != tuple(resolution):
+            raise ValueError(f"Frame {fid} image dimensions differ from the calibration resolution")
         markings = {}
         for name, data in obs.items():
             if (
@@ -268,17 +327,25 @@ def render_cached_frames(args):
             np.concatenate(endpoints[fid]) if endpoints[fid] else np.empty((0, 2))
         )
         unique_sift = np.unique(all_sift, axis=0)
-        raw, ref = inputs[fid], refined[fid]
-        world, observed, kpidx = global_by_id[fid]
-        worlds = (world, fitted_anchors(world, kpidx, pitch))
-        initial_angles = camera_params_from_K_w2c(raw["K"], raw["w2c"], image.shape[0])
+        raw, ref = ({k: np.asarray(camera[k], dtype=float) for k in ("K", "w2c", "dist_coeffs")}
+                    for camera in (source["initial"], source["refined"]))
+        gb = source["global"]
+        observed = np.asarray(gb["pts2d"], dtype=float).reshape(-1, 2)
+        world = np.asarray(gb["pts3d"], dtype=float).reshape(-1, 3)
+        worlds = (fitted_anchors(world, gb["kpidx"], initial_pitch),
+                  np.asarray(source["gbpts_3d"], dtype=float).reshape(-1, 3))
+        if any(len(w) != len(observed) for w in worlds):
+            raise ValueError(f"Unpaired global observations for frame {fid}")
+        initial_angles = source["initial"].get("camera_params")
+        if initial_angles is None:
+            initial_angles = camera_params_from_K_w2c(raw["K"], raw["w2c"], image.shape[0])
         camera_info = {
             "initial": camera_readout(
                 raw["K"], initial_angles, raw["dist_coeffs"], init_tripod, init_poly
             ),
             "refined": camera_readout(
                 ref["K"],
-                ref["camera_params"],
+                source["refined"]["camera_params"],
                 ref["dist_coeffs"],
                 final_tripod,
                 final_poly,
@@ -290,7 +357,7 @@ def render_cached_frames(args):
             projected = project(
                 world, camera["K"], camera["w2c"], camera["dist_coeffs"]
             )
-            errors.append(float(np.linalg.norm(projected - observed, axis=1).mean()))
+            errors.append(float(np.linalg.norm(projected - observed, axis=1).mean()) if len(observed) else None)
         row = dict(
             frame_id=fid,
             straight=n_straight,
@@ -309,17 +376,18 @@ def render_cached_frames(args):
             row.update(refined_pitch_length_m=pitch.length_m, pitch_geometry_version=pitch.version)
         for label, lines, err in zip(("INITIAL", "REFINED"), text_lines, errors):
             camera_log.append(
-                f"{fid:05d} {label} | {len(observed)} global anchors | reprojection {err:.3f} px | "
+                f"{fid:05d} {label} | {len(observed)} global anchors | reprojection "
+                + ("N/A" if err is None else f"{err:.3f} px") + " | "
                 + " | ".join(lines)
             )
         for undistorted, folder in ((False, "distorted"), (True, "undistorted")):
             panels = {True: [], False: []}
             for side, camera, error, world, panel_pitch in zip(("initial", "refined"), (raw, ref), errors,
-                                                              worlds, (ResultPitch(), pitch)):
+                                                              worlds, (initial_pitch, pitch)):
                 K, dist = camera["K"], camera["dist_coeffs"]
                 base = field_view(image, camera, undistorted, pitch=panel_pitch)
                 observed_view = (
-                    undistort_2d_points(observed, K, dist) if undistorted else observed
+                    undistort_2d_points(observed, K, dist) if undistorted and len(observed) else observed
                 )
                 projected_view = project(
                     world, K, camera["w2c"], None if undistorted else dist
@@ -360,12 +428,10 @@ def render_cached_frames(args):
             for include_sift, halves in panels.items():
                 key = folder if include_sift else f"{folder}_no_sift"
                 relative = f"{key}/{filename}"
-                if not cv2.imwrite(
-                    str(out / relative),
-                    np.hstack(halves),
-                    [cv2.IMWRITE_JPEG_QUALITY, 94],
-                ):
+                ok, jpeg = cv2.imencode(".jpg", np.hstack(halves), [cv2.IMWRITE_JPEG_QUALITY, 94])
+                if not ok:
                     raise OSError(f"Failed to save {out / relative}")
+                (out / relative).write_bytes(jpeg.tobytes())
                 row[key] = relative
                 if include_sift:
                     # Keep previously shared *_sift JPEG links pointing at the current combined image.
@@ -384,13 +450,13 @@ def render_cached_frames(args):
         writer.writerows(point_rows)
     (out / "frames.json").write_text(
         json.dumps(
-            {"input_fingerprint": cache["fingerprint"], "frames": frames},
+            {"input_fingerprint": fingerprint, "frames": frames},
             ensure_ascii=False,
             indent=2,
         ),
         encoding="utf-8",
     )
-    export_pair_gallery(out, frame_dir, pairs)
+    export_pair_gallery(out, None, pairs, load_image=load_image)
     write_gallery(out, frames)
     log_text = "\n".join(camera_log) + "\n"
     (out / "camera_parameters.txt").write_text(log_text, encoding="utf-8")

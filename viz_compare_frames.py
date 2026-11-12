@@ -131,7 +131,8 @@ def draw_frame_readout(image, title, error, info, loc_count=None, tri_label='tri
                     color, 2, cv2.LINE_AA)
 
     pan, tilt, fovy = info["pan_deg"], info["tilt_deg"], info["fovy_deg"]
-    write(f'{title} | reproj: {error:.2f} px', 80, 1.2, (0, 0, 255))
+    error_text = 'N/A' if error is None else f'{error:.2f} px'
+    write(f'{title} | reproj: {error_text}', 80, 1.2, (0, 0, 255))
     write(f'pan/tilt/fovy(deg, params): {pan:.3f} / {tilt:.3f} / {fovy:.3f}', 180, 1.0)
     write(f'focal: {info["focal_px"]:.1f}  fovy: {fovy:.3f} deg', 280, 1.0)
     write(f'dist_coeffs: {np.asarray(info["dist_coeffs"])}', 380, 1.0)
@@ -267,11 +268,12 @@ def find_frame_path(frame_dir, fid):
 
 def main():
     parser = argparse.ArgumentParser(description='对比可视化: 原始结果 vs 联合估计结果')
-    parser.add_argument('--data_dir', type=str, required=True, help='warmup_frames_dir 原始数据')
-    parser.add_argument('--frame_dir', type=str, required=True, help='原始帧图片目录, 按 {frame_id:05d}.jpg 读取')
-    parser.add_argument('--refined', type=str, required=True, help='joint_refine_estimate 输出的 refined_frames.npy')
+    parser.add_argument('--export_dir', type=Path, help='calibrate_keyframes 导出的目录，直接绘制本次求解实际使用的观测')
+    parser.add_argument('--data_dir', type=str, help='warmup_frames_dir 原始数据')
+    parser.add_argument('--frame_dir', type=str, help='原始帧图片目录, 按原视频帧号读取')
+    parser.add_argument('--refined', type=str, help='joint_refine_estimate 输出的 refined_frames.npy')
     parser.add_argument('--solver_cache', type=str, help='用求解输入缓存 problem.npy 绘制参与优化的标线采样、SIFT 匹配和场地投影')
-    parser.add_argument('--out_dir', type=str, default='results/viz_compare_result')
+    parser.add_argument('--out_dir', type=str, help='输出目录；导出模式默认写入 export_dir/visualization_52')
     parser.add_argument('--max_frames', type=int, default=None, help='只可视化前 N 帧')
     parser.add_argument('--match_result', type=str, default=None, help='帧间局部匹配结果 npy(用于绘制该帧局部匹配点), 默认取 data_dir 上级 warmup_matching_result*')
     parser.add_argument('--min_matches', type=int, default=10, help='离线估计保留帧对所需的最少匹配数(非缓存模式)')
@@ -280,6 +282,16 @@ def main():
     parser.add_argument('--line_max_points', type=int, default=12, help='每线最多采样点数(与估计保持一致)')
     parser.add_argument('--line_bend_ratio', type=float, default=0.08, help='相对弯曲阈值(与估计保持一致)')
     args = parser.parse_args()
+    if args.export_dir is not None:
+        if any((args.data_dir, args.frame_dir, args.refined, args.solver_cache, args.match_result)):
+            parser.error('--export_dir already supplies the images, observations and fitted cameras')
+        from analysis.visualization.render_joint_frames import render_exported_frames
+        render_exported_frames(args.export_dir, Path(args.out_dir) if args.out_dir else args.export_dir / 'visualization_52',
+                               args.max_frames)
+        return
+    if not all((args.data_dir, args.frame_dir, args.refined)):
+        parser.error('supply --export_dir or all of --data_dir, --frame_dir and --refined')
+    args.out_dir = args.out_dir or 'results/viz_compare_result'
     if args.solver_cache:
         from analysis.visualization.render_joint_frames import render_cached_frames
         render_cached_frames(args)
