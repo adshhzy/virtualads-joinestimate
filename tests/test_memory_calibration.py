@@ -200,6 +200,25 @@ class InMemoryCalibrationTests(unittest.TestCase):
                             for row in csv.DictReader(stream)]
             np.testing.assert_array_equal(observed, pixels)
 
+    def test_direct_visualization_with_and_without_retained_export(self):
+        frames, tripod, match = make_inputs()
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for keep_archive in (False, True):
+                with self.subTest(keep_archive=keep_archive):
+                    gallery = root / str(keep_archive)
+                    result = calibrate_keyframes(
+                        frames, tripod_init=tripod, matches=[match], distort_init=[[0.]],
+                        detection_workers=1, visualization_dir=gallery,
+                        export_dir=root if keep_archive else None,
+                    )
+                    self.assertTrue((gallery / "index.html").is_file())
+                    self.assertTrue((gallery / "sift_pairs.html").is_file())
+                    self.assertEqual((root / "calibration_viz.zip").exists(), keep_archive)
+                    self.assertGreater(result.timing["visualization_seconds"], 0)
+                    rows = json.loads((gallery / "frames.json").read_text(encoding="utf-8"))["frames"]
+                    self.assertEqual({r["frame_id"] for r in rows}, set(result.cameras))
+
     def test_failed_export_preserves_previous_bundle_and_unrelated_files(self):
         frames, tripod, match = make_inputs()
         with TemporaryDirectory() as directory:

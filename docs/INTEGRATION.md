@@ -102,6 +102,14 @@ result = calibrate_keyframes(frames, tripod_init=tripod, matches=matches)
 
 ## 导出一次联合估计的可视化数据
 
+要在联合优化结束后直接生成完整图库，传入 `visualization_dir`：
+
+```python
+result = calibrate_keyframes(frames, tripod_init=tripod, visualization_dir="outputs/match01/gallery")
+```
+
+函数返回后打开 `outputs/match01/gallery/index.html`。仅传图库目录时，绘制使用的临时观测包会自动清理。同时传 `export_dir` 可保留观测包，供以后重新绘制。准备观测包和绘制图库的耗时分别见 `result.timing["export_seconds"]` 和 `result.timing["visualization_seconds"]`。在在线初始化进程中设置 `config.joinestimate_visualization_dir` 即可启用，图库按 checkpoint 文件名分子目录。命中 checkpoint 时跳过求解和绘制。
+
 在 VirtualAds 宿主中部署时，解压配套源码包，使用其中的 `joinestimate.calibration_api` 和同版 `viz_compare_frames.py`。[下载在线部署包](../online_integration/joinestimate_online_integration.zip)
 
 ```python

@@ -228,12 +228,14 @@ def calibrate_keyframes(
     reviewed_corners: Sequence[ReviewedCorner] = (), pitch_length_m: float = 105.,
     pitch_width_m: float = 68., detection_workers: int = 4, device: str | None = None,
     matcher=None, export_dir: str | PathLike[str] | None = None,
+    visualization_dir: str | PathLike[str] | None = None,
 ) -> CalibrationResult:
     """Fit a batch from one PTZ mount and optionally export a visualization snapshot.
 
     Supply native image_bgr on each warmup record and either matches or cached loc_feats.
     Results are keyed by the original frame ID. See docs/INTEGRATION.md for units and schemas.
     export_dir writes calibration_viz.zip for viz_compare_frames.py --export_dir after fitting.
+    visualization_dir renders the complete comparison gallery there before returning.
     Omitting it performs no visualization I/O. Export time is reported separately from fit time.
     """
     start = perf_counter()
@@ -305,10 +307,20 @@ def calibrate_keyframes(
     result = CalibrationResult(cameras=cameras, pitch_length_m=length, pitch_width_m=width,
                                tripod_params=tripod, distort_params=polynomial, matches=clean,
                                stage1=stage1, stage2=stage2, timing=timing)
-    if export_dir is not None:
+    if export_dir is not None or visualization_dir is not None:
+        from contextlib import nullcontext
+        from tempfile import TemporaryDirectory
         from joinestimate.viz_export import write_viz_export
 
-        export_start = perf_counter()
-        write_viz_export(export_dir, batch, saved, warm, result)
-        timing["export_seconds"] = perf_counter() - export_start
+        snapshot = nullcontext(export_dir) if export_dir is not None else TemporaryDirectory()
+        with snapshot as directory:
+            export_start = perf_counter()
+            write_viz_export(directory, batch, saved, warm, result)
+            timing["export_seconds"] = perf_counter() - export_start
+            if visualization_dir is not None:
+                from viz_compare_frames import render_calibration_gallery
+
+                render_start = perf_counter()
+                render_calibration_gallery(directory, visualization_dir)
+                timing["visualization_seconds"] = perf_counter() - render_start
     return result

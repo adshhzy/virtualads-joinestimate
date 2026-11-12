@@ -266,6 +266,13 @@ def find_frame_path(frame_dir, fid):
     return None
 
 
+def render_calibration_gallery(export_dir, out_dir, max_frames=None):
+    """Render a completed calibration using its recorded observations."""
+    from analysis.visualization.render_joint_frames import render_exported_frames
+
+    render_exported_frames(export_dir, Path(out_dir), max_frames)
+
+
 def main():
     parser = argparse.ArgumentParser(description='对比可视化: 原始结果 vs 联合估计结果')
     parser.add_argument('--export_dir', type=Path, help='calibrate_keyframes 导出的目录，直接绘制本次求解实际使用的观测')
@@ -285,9 +292,8 @@ def main():
     if args.export_dir is not None:
         if any((args.data_dir, args.frame_dir, args.refined, args.solver_cache, args.match_result)):
             parser.error('--export_dir already supplies the images, observations and fitted cameras')
-        from analysis.visualization.render_joint_frames import render_exported_frames
-        render_exported_frames(args.export_dir, Path(args.out_dir) if args.out_dir else args.export_dir / 'visualization_52',
-                               args.max_frames)
+        render_calibration_gallery(args.export_dir, args.out_dir or args.export_dir / 'visualization_52',
+                                   args.max_frames)
         return
     if not all((args.data_dir, args.frame_dir, args.refined)):
         parser.error('supply --export_dir or all of --data_dir, --frame_dir and --refined')

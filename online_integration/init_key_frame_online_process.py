@@ -174,6 +174,9 @@ class InitKeyFrameOnlineProcess(Process):
             export_options = {}
             if export_root:
                 export_options['export_dir'] = Path(export_root) / Path(tripod_params_checkpoint).stem
+            gallery_root = getattr(self.config, 'joinestimate_visualization_dir', None)
+            if gallery_root:
+                export_options['visualization_dir'] = Path(gallery_root) / Path(tripod_params_checkpoint).stem
             result = calibrate_keyframes(
                 frames, tripod_init=self.init_tripod_params, distort_init=curve,
                 device=self.device if torch.cuda.is_available() else 'cpu',
