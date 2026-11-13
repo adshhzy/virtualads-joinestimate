@@ -12,11 +12,11 @@ import cv2
 import numpy as np
 from joinestimate.solver.calibration_cache import CACHE_PATH
 from analysis.stages.end_to_end_initialization import DATA, SOURCE
-from analysis.visualization.render_joint_frames import solver_matches
+from joinestimate.visualization.render_joint_frames import solver_matches
 from analysis.visualization.render_spatial_fit import render_pair_view
 from analysis.visualization.render_two_stage_initialization import HTML as BASE_HTML, load_result, sift_locations
 from analysis.visualization.render_width_pair import readout
-from viz_compare_frames import draw_global_keypoints, draw_sift_points
+from joinestimate.visualization.overlays import draw_global_keypoints, draw_sift_points
 
 SECOND = DATA / 'joint_refine_result_two_stage'
 RESULTS = DATA / 'joint_refine_result_third_stage'

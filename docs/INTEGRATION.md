@@ -102,6 +102,8 @@ result = calibrate_keyframes(frames, tripod_init=tripod, matches=matches)
 
 ## 导出一次联合估计的可视化数据
 
+在线接口和命令行共用 `joinestimate.visualization` 绘图库。运行联合估计及生成图库均可独立于 `analysis/` 目录。
+
 要在联合优化结束后直接生成完整图库，传入 `visualization_dir`：
 
 ```python

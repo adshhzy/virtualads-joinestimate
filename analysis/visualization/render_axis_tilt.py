@@ -13,14 +13,14 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from joinestimate.solver.calibration_cache import CACHE_PATH
 from analysis.stages.end_to_end_initialization import DATA, SOURCE
-from analysis.visualization.render_joint_frames import solver_matches
+from joinestimate.visualization.render_joint_frames import solver_matches
 from analysis.visualization.render_spatial_fit import render_pair_view
 from analysis.visualization.render_third_stage_initialization import HTML as PREVIOUS_HTML
 from analysis.visualization.render_two_stage_initialization import load_result as load_original, sift_locations
 from analysis.visualization.render_width_pair import readout
 from joinestimate.geometry.pitch_result import ResultPitch
 from utils import get_tripod_camera_w2c, project
-from viz_compare_frames import draw_global_keypoints, draw_sift_points
+from joinestimate.visualization.overlays import draw_global_keypoints, draw_sift_points
 
 SECOND = DATA / 'joint_refine_result_two_stage'
 RESULTS = DATA / 'joint_refine_result_axis_tilt'

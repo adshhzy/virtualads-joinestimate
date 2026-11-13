@@ -19,7 +19,7 @@ from utils import (
     project,
     undistort_2d_points,
 )
-from viz_compare_frames import (
+from .overlays import (
     camera_params_from_K_w2c,
     camera_readout,
     camera_text_lines,
@@ -105,7 +105,7 @@ def _read_image_file(frame_dir, fid):
 
 
 def export_pair_gallery(out, frame_dir, pairs, *, load_image=None):
-    from analysis.visualization.sift_pair_gallery import write_pair_gallery
+    from joinestimate.visualization.sift_pair_gallery import write_pair_gallery
 
     images = {}
     (out / "original_frames").mkdir(exist_ok=True)
@@ -281,7 +281,7 @@ def render_exported_frames(export_dir, out, max_frames=None):
 
 def _render_comparison(out, max_frames, rows, records, resolution, fingerprint,
                        initial_shared, final_shared, load_image):
-    from analysis.visualization.frame_gallery import write_gallery
+    from joinestimate.visualization.frame_gallery import write_gallery
 
     initial_pitch, init_tripod, init_poly = initial_shared
     pitch, final_tripod, final_poly = final_shared

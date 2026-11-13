@@ -12,12 +12,12 @@ import cv2
 import numpy as np
 from joinestimate.solver.calibration_cache import CACHE_PATH
 from analysis.stages.end_to_end_initialization import ALL_CASES, DATA, SOURCE
-from analysis.visualization.render_joint_frames import solver_matches
+from joinestimate.visualization.render_joint_frames import solver_matches
 from analysis.visualization.render_spatial_fit import render_pair_view
 from analysis.visualization.render_width_pair import readout
 from joinestimate.geometry.pitch_result import ResultPitch, physical_wireframe
 from utils import project
-from viz_compare_frames import camera_readout, camera_text_lines, draw_global_keypoints, draw_sift_points
+from joinestimate.visualization.overlays import camera_readout, camera_text_lines, draw_global_keypoints, draw_sift_points
 
 DIRECT = DATA / 'joint_refine_result_end_to_end_initialization'
 RESULTS = DATA / 'joint_refine_result_two_stage'

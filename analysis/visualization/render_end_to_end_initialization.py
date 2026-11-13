@@ -10,11 +10,11 @@ sys.path.insert(0,str(PROJECT))
 import numpy as np
 from analysis.stages.end_to_end_initialization import OUT,SOURCE,DATA,ALL_CASES
 from joinestimate.solver.calibration_cache import CACHE_PATH
-from analysis.visualization.render_joint_frames import solver_matches
+from joinestimate.visualization.render_joint_frames import solver_matches
 from analysis.visualization.render_spatial_fit import render_pair_view
 from joinestimate.geometry.pitch_result import ResultPitch,physical_wireframe
 from utils import project
-from viz_compare_frames import camera_readout,camera_text_lines
+from joinestimate.visualization.overlays import camera_readout,camera_text_lines
 
 
 HTML='''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

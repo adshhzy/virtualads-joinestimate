@@ -318,9 +318,9 @@ def calibrate_keyframes(
             write_viz_export(directory, batch, saved, warm, result)
             timing["export_seconds"] = perf_counter() - export_start
             if visualization_dir is not None:
-                from viz_compare_frames import render_calibration_gallery
+                from joinestimate.visualization.render_joint_frames import render_exported_frames
 
                 render_start = perf_counter()
-                render_calibration_gallery(directory, visualization_dir)
+                render_exported_frames(directory, visualization_dir)
                 timing["visualization_seconds"] = perf_counter() - render_start
     return result

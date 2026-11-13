@@ -14,11 +14,11 @@ from tqdm import tqdm
 
 from analysis.geometry.geometry_probe_common import BASE, CACHE, DATA, DEST, load_cache
 from analysis.geometry.pitch_width_probe import apply_width, resized_world
-from analysis.visualization.render_joint_frames import PITCH, draw_marker, solver_matches
+from joinestimate.visualization.render_joint_frames import PITCH, draw_marker, solver_matches
 from joint_refine_estimate import find_frame_path
 from joinestimate.geometry.pitch_result import physical_wireframe
 from utils import CENTER_CIRCLE_RADIUS_M, draw_field, line_world_coords_3D, project, undistort_2d_points
-from viz_compare_frames import camera_readout, camera_text_lines, draw_global_keypoints, draw_sift_points
+from joinestimate.visualization.overlays import camera_readout, camera_text_lines, draw_global_keypoints, draw_sift_points
 
 
 SIDES = ("before", "after")
