@@ -4,8 +4,8 @@ import time
 import numpy as np
 from scipy.sparse import csr_matrix
 
-import joint_refine_estimate as entry
-import utils
+from .. import utils
+from .observations import loc_reproj_error
 
 
 def active_parameter_columns(kwargs):
@@ -107,7 +107,7 @@ class OfflineProblem:
             "total_cost": .5 * float(residual @ residual), "block_cost": block_cost,
             "global_reprojection_px": float(utils.compute_reprojection_error(
                 Ks, poses, dcs, geometry["pts3d"], geometry["pts2d"])),
-            "local_rotation_only_px": float(entry.loc_reproj_error(
+            "local_rotation_only_px": float(loc_reproj_error(
                 self.kwargs["loc_matching_dict"] or {}, Ks, poses, dcs, rotation_only=True)),
             "tripod": tripod.tolist(), "distortion_polynomial": distortion.tolist(),
             "focal_range_px": [float(min(K[0, 0] for K in Ks)), float(max(K[0, 0] for K in Ks))],

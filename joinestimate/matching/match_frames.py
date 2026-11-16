@@ -3,11 +3,25 @@
 import cv2
 import numpy as np
 import torch
-from lightglue import LightGlue
 from tqdm import tqdm
 
-from joinestimate.matching.sift_occlusions import clean_match_records, frame_occlusions, valid_points
-from utils import undistort_2d_points
+from ..utils import undistort_2d_points
+from .sift_occlusions import clean_match_records, frame_occlusions, valid_points
+
+
+def make_sift_matcher(device):
+    """Load the optional default matcher when the caller has not supplied one."""
+    try:
+        from lightglue import LightGlue
+    except ModuleNotFoundError as exc:
+        if exc.name != "lightglue":
+            raise
+        raise ModuleNotFoundError(
+            "The default SIFT matcher requires the lightglue package. "
+            "Install LightGlue or pass your SIFT LightGlue instance with matcher=.",
+            name="lightglue",
+        ) from exc
+    return LightGlue(features="sift").eval().to(device)
 
 
 def saved_features(frame, device, blocked=None):
@@ -131,7 +145,7 @@ def match_frames(frames, neighbors, prior_px, ransac_px, device, max_angle_deg=5
     if not pairs_to_match:
         raise ValueError("No camera neighbors within the configured optical-axis angle")
     masks = frame_occlusions(frames, mask_dir)
-    matcher = LightGlue(features="sift").eval().to(device)
+    matcher = make_sift_matcher(device)
     return match_camera_neighbors(frames, pairs_to_match, masks, matcher, device, prior_px, ransac_px)
 
 

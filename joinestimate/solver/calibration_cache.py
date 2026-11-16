@@ -6,23 +6,38 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 
-PROJECT = Path(__file__).resolve().parents[2]
-ESTIMATOR_FILES = (
+_PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+_LEGACY_ESTIMATOR_MODULES = (
     "joint_refine_estimate.py", "utils.py", "soccer_lsd.py",
-    "joinestimate/detection/center_circle_sampling.py", "joinestimate/solver/projected_circle.py",
-    "joinestimate/detection/lower_line_sampling.py", "joinestimate/solver/lower_line_residual.py",
-    "joinestimate/solver/corner_constraints.py", "joinestimate/matching/sift_occlusions.py",
-    "joinestimate/geometry/pitch_geometry.py",
+    "detection/center_circle_sampling.py", "solver/projected_circle.py",
+    "detection/lower_line_sampling.py", "solver/lower_line_residual.py",
+    "solver/corner_constraints.py", "matching/sift_occlusions.py",
+    "geometry/pitch_geometry.py",
 )
+_ESTIMATOR_MODULES = (*_LEGACY_ESTIMATOR_MODULES, "solver/observations.py")
+# The offline snapshot writers consume paths relative to the source checkout.
+ESTIMATOR_FILES = tuple(f"joinestimate/{name}" for name in _ESTIMATOR_MODULES)
 CACHE_PATH = Path("analysis/solver_benchmark/problem.npy")
 
 
+def _estimator_sources(estimator_source):
+    """Map actual files to stable digest labels, preserving the two historical layouts."""
+    source = _PACKAGE_ROOT if estimator_source is None else Path(estimator_source)
+    nested = source / "joinestimate"
+    if (nested / "joint_refine_estimate.py").is_file():
+        source = nested
+    if (source / "solver").is_dir():
+        return {source / name: label for name, label in zip(_ESTIMATOR_MODULES, ESTIMATOR_FILES)}
+    if nested.is_dir():
+        # Older checkouts kept three implementation files beside the package.
+        files = [f"joinestimate/{name}" if "/" in name else name for name in _LEGACY_ESTIMATOR_MODULES]
+    else:
+        files = [Path(name).name for name in _LEGACY_ESTIMATOR_MODULES]
+    return {source / name: f"joinestimate/{name}" for name in files}
+
+
 def input_fingerprint(data, estimator_source=None, match_path=None, sift_mask_dir=None):
-    source = PROJECT if estimator_source is None else Path(estimator_source)
-    # Historical fitted_source directories used flat filenames.
-    packaged = (source / "joinestimate").is_dir()
-    files = ESTIMATOR_FILES if packaged else tuple(Path(f).name for f in ESTIMATOR_FILES)
-    source_names = {source / name: "joinestimate/" + name for name in files}
+    source_names = _estimator_sources(estimator_source)
     image_dir = data / "warmup_frames"
     inputs = [*sorted((data / "warmup_frames_dir").glob("*.npy")),
               *sorted(image_dir.iterdir() if image_dir.is_dir() else ()),
@@ -31,9 +46,8 @@ def input_fingerprint(data, estimator_source=None, match_path=None, sift_mask_di
               *source_names]
     # Older fitted_source snapshots predate the SIFT guard. Their original
     # fingerprints must still verify after masks are installed in the dataset.
-    mask_module = "joinestimate/matching/sift_occlusions.py" if packaged else "sift_occlusions.py"
-    if (source / mask_module).is_file():
-        from joinestimate.matching.sift_occlusions import resolve_mask_dir
+    if any(path.name == "sift_occlusions.py" and path.is_file() for path in source_names):
+        from ..matching.sift_occlusions import resolve_mask_dir
         mask_dir = resolve_mask_dir(data / "warmup_frames_dir", sift_mask_dir)
         if mask_dir is not None:
             inputs.extend(sorted(Path(mask_dir).glob("*.png")))

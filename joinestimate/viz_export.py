@@ -8,7 +8,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import cv2
 import numpy as np
 
-from joinestimate.geometry.pitch_geometry import PITCH_GEOMETRY_VERSION
+from .geometry.pitch_geometry import PITCH_GEOMETRY_VERSION
 
 
 ARCHIVE_NAME = "calibration_viz.zip"
@@ -42,6 +42,7 @@ def write_viz_export(export_dir, batch, initial, warm, result):
             "refined": {field: fitted[field] for field in CAMERA_FIELDS},
             "global": {field: global_points[field][i]
                        for field in ("pts3d", "pts2d", "kpidx", "observation_weights")},
+            "input_observation_weights": original["gb_matching_dict"]["observation_weights"][i],
             "gbpts_3d": fitted["gbpts_3d"],
             "marks": {name: {key: mark[key] for key in MARK_FIELDS if key in mark}
                       for name, mark in marks.items()},
@@ -49,9 +50,11 @@ def write_viz_export(export_dir, batch, initial, warm, result):
     matches = []
     for (i, j), (p, q) in solve["loc_matching_dict"].items():
         matches.append(dict(frame_id_i=frame_ids[i], frame_id_j=frame_ids[j], pts_cur=p, pts_nb=q,
-                            residual_weights=warm["loc_residual_weights"][i, j]))
+                            residual_weights=warm["loc_residual_weights"][i, j],
+                            input_residual_weights=initial["loc_residual_weights"][i, j]))
     options = initial["pitch_width_options"]
     metadata = dict(format=FORMAT, resolution=solve["resolution"], frames=frames, matches=matches,
+                    post_stage1_filter=result.stage2["post_stage1_filter"],
                     initial_model=dict(width_m=options["width_m"], length_m=options["length_m"],
                                        pitch_geometry_version=PITCH_GEOMETRY_VERSION,
                                        tripod_params=original["tripod_params_init"],

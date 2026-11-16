@@ -10,15 +10,15 @@ import scipy
 from scipy.optimize import least_squares
 from scipy.sparse import csr_matrix, hstack
 
-from joinestimate.solver.problem import OfflineProblem, nodal_distortion
-from joinestimate.solver.lower_line_residual import LOWER_MARKINGS, paint_weights
-from joinestimate.detection.lower_line_sampling import TOUCHLINE
-from joinestimate.geometry.pitch_geometry import (BOUNDARY_IDS, LENGTH_BOUNDS, LENGTH_DEPENDENT_IDS,
+from ..detection.lower_line_sampling import TOUCHLINE
+from ..geometry.pitch_geometry import (BOUNDARY_IDS, LENGTH_BOUNDS, LENGTH_DEPENDENT_IDS,
                             NOMINAL_LENGTH_M, NOMINAL_WIDTH_M, PITCH_GEOMETRY_VERSION,
                             TANGENT_IDS, WIDTH_BOUNDS, WIDTH_DEPENDENT_IDS, circle_world,
                             global_world, segment_world, validate_pitch_length)
-from joinestimate.sources import SOLVER_SOURCES, file_digest as file_digest
-from utils import parse_params, unproject
+from ..sources import SOLVER_SOURCES, file_digest
+from ..utils import parse_params, unproject
+from .lower_line_residual import LOWER_MARKINGS, paint_weights
+from .problem import OfflineProblem, nodal_distortion
 
 BOUNDARY_LINES = {"Side line top", TOUCHLINE, "Side line left", "Side line right", "Middle line"}
 NEAR_GAINS = {"base": 0., "moderate": 1., "strong": 2., "high": 4.}
@@ -128,15 +128,15 @@ class WidthGeometry:
         offset = 0
         for frame, count in enumerate(counts):
             ids = self.global_ids[offset:offset + count]
-            self.global_counts.update(map(int, ids[np.isin(ids, BOUNDARY_IDS)]))
-            self.tangent_counts.update(map(int, ids[np.isin(ids, TANGENT_IDS)]))
+            active = (np.ones(count, dtype=bool) if gb.get("observation_weights") is None
+                      else np.asarray(gb["observation_weights"][frame]) != 0.)
+            self.global_counts.update(map(int, ids[active & np.isin(ids, BOUNDARY_IDS)]))
+            self.tangent_counts.update(map(int, ids[active & np.isin(ids, TANGENT_IDS)]))
             new_points.append(self.global_points[offset:offset + count])
             offset += count
-            width_rows.extend(np.repeat(np.isin(ids, WIDTH_DEPENDENT_IDS), 2))
-            moving = np.isin(ids, LENGTH_DEPENDENT_IDS)
+            width_rows.extend(np.repeat(active & np.isin(ids, WIDTH_DEPENDENT_IDS), 2))
+            moving = active & np.isin(ids, LENGTH_DEPENDENT_IDS)
             length_rows.extend(np.repeat(moving, 2))
-            if gb.get("observation_weights") is not None:
-                moving &= np.asarray(gb["observation_weights"][frame]) != 0.
             self.length_observed |= bool(moving.any())
         kw["gb_matching_dict"] = dict(gb, pts3d=new_points)
         width_rows.extend([False] * int(np.count_nonzero(problem.labels == "local")))
@@ -322,7 +322,7 @@ def fit(saved, mode="joint", width_m=68., near_weight="base", max_nfev=100, refe
     start = perf_counter()
     jac = '2-point'
     if partial_jacobian:
-        from joinestimate.solver.partial_numeric_jacobian import PartialNumericJacobian
+        from .partial_numeric_jacobian import PartialNumericJacobian
         jac = PartialNumericJacobian(problem, pattern, scale, (lower, upper), unpack)
         objective = jac.objective
     solution = least_squares(objective, z0, jac=jac, method="trf", jac_sparsity=pattern, tr_solver="lsmr",

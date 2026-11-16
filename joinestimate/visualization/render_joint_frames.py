@@ -11,10 +11,9 @@ import cv2
 import numpy as np
 from tqdm import tqdm
 
-from joinestimate.solver.calibration_cache import input_fingerprint
-from joint_refine_estimate import find_frame_path
-from joinestimate.geometry.pitch_result import ResultPitch
-from utils import (
+from ..solver.calibration_cache import input_fingerprint
+from ..geometry.pitch_result import ResultPitch
+from ..utils import (
     draw_field,
     project,
     undistort_2d_points,
@@ -55,8 +54,10 @@ def draw_marker(image, xy, is_arc):
 
 def _solver_pairs(cache):
     ids = cache["frame_ids"]
+    weights = cache.get("loc_residual_weights") or {}
     return (
-        dict(frame_id_i=ids[i], frame_id_j=ids[j], pts_cur=first, pts_nb=second)
+        dict(frame_id_i=ids[i], frame_id_j=ids[j], pts_cur=first, pts_nb=second,
+             residual_weights=weights.get((i, j)))
         for (i, j), (first, second) in (cache["estimate_kwargs"]["loc_matching_dict"] or {}).items()
     )
 
@@ -77,6 +78,11 @@ def _match_views(records, selected_ids, resolution):
         xy, uv = np.asarray(record["pts_cur"]), np.asarray(record["pts_nb"])
         if xy.ndim != 2 or xy.shape[1] != 2 or uv.shape != xy.shape:
             raise ValueError(f"Unpaired SIFT observations for {fid}, {neighbor}")
+        if record.get("residual_weights") is not None:
+            active = np.asarray(record["residual_weights"]) > 0
+            xy, uv = xy[active], uv[active]
+            if not len(xy):
+                continue
         for frame_id, points in ((fid, xy), (neighbor, uv)):
             if (
                 not np.isfinite(points).all()
@@ -97,6 +103,8 @@ def _match_views(records, selected_ids, resolution):
 
 
 def _read_image_file(frame_dir, fid):
+    from ..joint_refine_estimate import find_frame_path
+
     source = find_frame_path(str(frame_dir), fid)
     if source is None:
         raise FileNotFoundError(f"Missing original image for frame {fid}")
@@ -105,7 +113,7 @@ def _read_image_file(frame_dir, fid):
 
 
 def export_pair_gallery(out, frame_dir, pairs, *, load_image=None):
-    from joinestimate.visualization.sift_pair_gallery import write_pair_gallery
+    from .sift_pair_gallery import write_pair_gallery
 
     images = {}
     (out / "original_frames").mkdir(exist_ok=True)
@@ -168,7 +176,7 @@ def render_cached_frames(args):
     model_path = result_root / 'model.json'
     model = json.loads(model_path.read_text(encoding='utf-8')) if model_path.is_file() else {}
     if "pitch_width_options" in cache:
-        from joinestimate.solver.shared_pitch_width import file_digest
+        from ..solver.shared_pitch_width import file_digest
         if model["solver_cache_sha256"] != file_digest(args.solver_cache):
             raise ValueError("Width calibration and solver measurement cache differ.")
         # Replays retain V4's raw-data fingerprint. Its recorded estimator and original
@@ -241,10 +249,12 @@ def render_cached_frames(args):
             "Frame IDs differ between the recorded observations, inputs and refined cameras."
         )
     rows = []
-    for fid, marks in zip(ids, observations, strict=True):
+    global_weights = gb.get("observation_weights")
+    for i, (fid, marks) in enumerate(zip(ids, observations, strict=True)):
         world, pixels, kpidx = global_by_id[fid]
         rows.append({"frame_id": fid, "initial": inputs[fid], "refined": refined[fid], "marks": marks,
-                     "global": {"pts3d": world, "pts2d": pixels, "kpidx": kpidx},
+                     "global": {"pts3d": world, "pts2d": pixels, "kpidx": kpidx,
+                                "observation_weights": None if global_weights is None else global_weights[i]},
                      "gbpts_3d": fitted_anchors(world, kpidx, pitch)})
     _render_comparison(out, args.max_frames, rows, _solver_pairs(cache),
                        cache["estimate_kwargs"]["resolution"], cache["fingerprint"],
@@ -254,7 +264,7 @@ def render_cached_frames(args):
 
 def render_exported_frames(export_dir, out, max_frames=None):
     """Render the self-contained online export without re-detecting or re-matching."""
-    from joinestimate.viz_export import ARCHIVE_NAME, FORMAT
+    from ..viz_export import ARCHIVE_NAME, FORMAT
 
     with ZipFile(Path(export_dir) / ARCHIVE_NAME) as archive:
         encoded = archive.read("observations.json")
@@ -281,7 +291,7 @@ def render_exported_frames(export_dir, out, max_frames=None):
 
 def _render_comparison(out, max_frames, rows, records, resolution, fingerprint,
                        initial_shared, final_shared, load_image):
-    from joinestimate.visualization.frame_gallery import write_gallery
+    from .frame_gallery import write_gallery
 
     initial_pitch, init_tripod, init_poly = initial_shared
     pitch, final_tripod, final_poly = final_shared
@@ -336,6 +346,10 @@ def _render_comparison(out, max_frames, rows, records, resolution, fingerprint,
                   np.asarray(source["gbpts_3d"], dtype=float).reshape(-1, 3))
         if any(len(w) != len(observed) for w in worlds):
             raise ValueError(f"Unpaired global observations for frame {fid}")
+        if gb.get("observation_weights") is not None:
+            active = np.asarray(gb["observation_weights"]) > 0
+            observed = observed[active]
+            worlds = tuple(w[active] for w in worlds)
         initial_angles = source["initial"].get("camera_params")
         if initial_angles is None:
             initial_angles = camera_params_from_K_w2c(raw["K"], raw["w2c"], image.shape[0])

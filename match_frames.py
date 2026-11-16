@@ -7,17 +7,20 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 import torch
 
-from joint_refine_estimate import load_warmup_data
-from joinestimate.matching.sift_occlusions import resolve_mask_dir
-from joinestimate.matching.match_frames import (
-    saved_features,
-    warp_error,
-    camera_gate,
-    geometric_inliers,
-    camera_neighbor_pairs,
-    match_frames,
-    match_camera_neighbors,
-)
+if __package__:
+    from .joinestimate.joint_refine_estimate import load_warmup_data
+    from .joinestimate.matching.sift_occlusions import resolve_mask_dir
+    from .joinestimate.matching.match_frames import (
+        saved_features, warp_error, camera_gate, geometric_inliers, camera_neighbor_pairs, match_frames,
+        match_camera_neighbors,
+    )
+else:
+    from joint_refine_estimate import load_warmup_data
+    from joinestimate.matching.sift_occlusions import resolve_mask_dir
+    from joinestimate.matching.match_frames import (
+        saved_features, warp_error, camera_gate, geometric_inliers, camera_neighbor_pairs, match_frames,
+        match_camera_neighbors,
+    )
 
 __all__ = [
     "camera_gate", "camera_neighbor_pairs", "geometric_inliers", "main", "match_camera_neighbors",

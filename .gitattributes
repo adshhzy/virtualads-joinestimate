@@ -1,0 +1,6 @@
+# The deployment ZIP copies source bytes directly. Keep its checkout inputs stable.
+joinestimate/**/*.py text eol=lf
+/viz_compare_frames.py text eol=lf
+/requirements-calibration.txt text eol=lf
+# Preserve the original bytes of the VirtualAds host integration example.
+/online_integration/init_key_frame_online_process.py -text

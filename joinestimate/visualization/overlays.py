@@ -2,8 +2,9 @@
 import cv2
 import numpy as np
 
-from utils import line_world_coords_3D_interpolated
-from joinestimate.geometry.pitch_result import physical_wireframe
+from ..utils import line_world_coords_3D_interpolated
+from ..geometry.pitch_result import physical_wireframe
+from ..solver.observations import camera_params_from_K_w2c
 
 
 def width_anchors(world, width):
@@ -40,20 +41,6 @@ def fitted_wireframe(pitch):
     if pitch.version:
         return np.concatenate(physical_wireframe(pitch))
     return width_wireframe(pitch.width_m)
-
-
-def camera_params_from_K_w2c(K, w2c, height):
-    """由 K/w2c 反推 parse_params 约定下的 (fovy, pan, tilt) 起始值(弧度)"""
-    focal = float(K[0, 0])
-    fovy = 2.0 * np.arctan(0.5 * height / focal)
-    c2w = np.linalg.inv(w2c)
-    lookat = c2w[:3, 2]
-    lookat = lookat / np.linalg.norm(lookat)
-    tilt = np.arccos(np.clip(lookat[2], -1.0, 1.0))
-    sin_tilt = np.sin(tilt)
-    pan = (np.arctan2(lookat[0], lookat[1]) - np.pi) if sin_tilt > 1e-8 else 0.0
-    pan = (pan + np.pi) % (2.0 * np.pi) - np.pi
-    return np.array([fovy, pan, tilt], dtype=np.float64)
 
 
 def camera_readout(K, camera_params, dist_coeffs, tripod, distort_poly):

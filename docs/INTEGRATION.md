@@ -1,17 +1,30 @@
 # 两阶段联合标定接入说明
 
-宿主在一场比赛的同一 PTZ 机位预热结束时，同步调用一次 `calibrate_keyframes`。需要单独生成或复用帧间匹配时，先调用 `match_keyframes`，将返回的列表作为 `matches` 交给标定器。匹配、两次求解和中间的白漆检测都消费内存对象。成功返回后，按原视频帧号取得二阶段相机。接口定义与类型提示见 [calibration_api.py](../calibration_api.py)。
+宿主在一场比赛的同一 PTZ 机位预热结束时，同步调用一次 `calibrate_keyframes`。需要单独生成或复用帧间匹配时，先调用 `match_keyframes`，将返回的列表作为 `matches` 交给标定器。匹配、两次求解和中间的白漆检测都消费内存对象。成功返回后，按原视频帧号取得二阶段相机。[接口定义与类型](../joinestimate/calibration_api.py)
 
-匹配代码在 [matching](../joinestimate/matching/)，白线并行检测和采样在 [detection](../joinestimate/detection/)，球场坐标在 [geometry](../joinestimate/geometry/)，联合求解在 [solver](../joinestimate/solver/)。业务仍从仓库根目录导入公开接口。
+## 嵌入业务代码库
 
-已有渲染脚本可继续从 `pitch_result` 导入 `ResultPitch` 和 `physical_wireframe`。旧的 `corner_constraints.read_corner_readings`、`sift_occlusions.frame_occlusions` 也保留同一份实现。实验脚本的新位置和调用方式见[实验索引](../analysis/README.md)。
+复制仓库内层的整个 `joinestimate/` 目录到宿主的 Python 包，保留里面的 `__init__.py` 和子目录。外层目录名可改为合法的 Python 包名。例如放在宿主的 `virtualads/calibration/ptz_joint/` 时，安装或正常启动宿主后，可从以下路径直接导入。
+
+```python
+from virtualads.calibration.ptz_joint import calibrate_keyframes, match_keyframes
+from virtualads.calibration.ptz_joint import CalibrationResult, global_world
+```
+
+宿主同级模块 `virtualads/calibration/warmup.py` 也可以写 `from .ptz_joint import calibrate_keyframes`。包内的检测子进程、匹配、求解、导出和图库按当前模块的完整包名解析。业务只需让宿主自身按常规方式可导入，启动目录可以在仓库外。若用 Git 子模块引入整个仓库，宿主同样从子模块根导入，例如 `from virtualads.vendor.ptz_joint import calibrate_keyframes`。选择一种接入路径并在宿主代码中统一使用。
+
+保留 `joinestimate` 目录名并将其作为顶级包部署时，可直接 `from joinestimate import calibrate_keyframes`。仓库根的历史 `calibration_api`、`utils` 等入口和文件 CLI 供既有离线脚本继续使用。宿主可继续使用自己的同名模块。[运行包源代码](../joinestimate/) · [在线部署 ZIP](../online_integration/joinestimate_online_integration.zip)
+
+VirtualAds 示例的 `init_key_frame_online_process.py` 与运行包放在同一目录时优先导入同一业务包下的 `.joinestimate`，原来的顶级 `joinestimate` 布局也可使用。若把运行包改名或放在其他位置，将示例中读取标定函数的导入改为宿主实际包路径即可。示例自身的 `utils`、`utils_dir` 是 VirtualAds 业务依赖，由业务工程提供。启动时仍使用原有的机位 checkpoint 判断。[宿主调用示例](../online_integration/init_key_frame_online_process.py)
+
+匹配、白线检测、球场坐标和求解实现分别位于运行包的 `matching`、`detection`、`geometry` 和 `solver` 子包。已有工程可从公共包入口取得 `ResultPitch`、`physical_wireframe`、`PITCH_GEOMETRY_VERSION`，标注接口类型可从同一入口导入 `KeyframeInput`、`MatchFrameInput`、`SiftMatch` 和 `CalibrationResult`。[匹配](../joinestimate/matching/) · [白线检测](../joinestimate/detection/) · [球场几何](../joinestimate/geometry/) · [联合求解](../joinestimate/solver/)
 
 ## 系统调用
 
-将本仓库根目录加入业务解释器的 Python 模块搜索路径，使用 `from calibration_api import calibrate_keyframes`。已验证 Python 3.12、NumPy 2.2.6。依赖版本见 [requirements-calibration.txt](../requirements-calibration.txt)。内部生成匹配时还需 SIFT LightGlue、其模型权重和 NetworkX。本机使用 LightGlue 提交 `5a650c444718caffc2669dc0094cde908f42dd73`。[LightGlue](https://github.com/cvg/LightGlue)
+以下示例采用上面的宿主包名。已有基准使用 Python 3.12、NumPy 2.2.6。内部生成匹配使用 NetworkX。默认匹配器通过安装在宿主环境的 `lightglue` 加载 SIFT LightGlue 权重；已知工作版本的提交为 `5a650c444718caffc2669dc0094cde908f42dd73`。宿主已加载兼容模型时，可通过 `matcher=` 注入。直接传入上游 `matches` 可跳过描述子匹配。[核心依赖](../requirements-calibration.txt) · [LightGlue](https://github.com/cvg/LightGlue)
 
 ```python
-from calibration_api import calibrate_keyframes
+from virtualads.calibration.ptz_joint import calibrate_keyframes
 
 def calibrate_warmup(records, images_by_id, graphics_by_id, tripod,
                      *, matches=None, reviewed_corners=()):
@@ -37,6 +50,9 @@ def calibrate_warmup(records, images_by_id, graphics_by_id, tripod,
 | `distort_init` | 可选 `(C,P)`，一行是 k1，多一行是 k2。每行有 P 个按降幂排列的系数，变量是 `fx / H`。省略时从逐帧初值拟合 k1，最高三次，独立焦距不足四个时降低阶数。 |
 | `pitch_length_m`、`pitch_width_m` | 共享长宽初值，默认 105 m、68 m。两阶段都联合优化，搜索范围分别为 [90,120] m、[60,75] m。 |
 | `matches` | 可选匹配记录序列。传入时逐帧可以省略 `loc_feats`。省略时从原始缓存描述子运行 LightGlue。 |
+| `post_stage1_filter` | 默认 `True`。用一阶段拟合后的相机和球场评估全局点及每个 SIFT 对应，为二阶段确定残差乘数。传 `False` 可复现沿用原始权重的流程。 |
+| `post_stage1_global_px`、`post_stage1_sift_px` | 1080p 下的全局点、SIFT 软降权阈值，默认分别为 8 和 16 px。接受有限正数，按原图高度缩放。 |
+| `post_stage1_global_reject_px` | 地面直线交点进入白漆冲突检查的阈值，默认 65 px（1080p），须为不小于全局软阈值的有限数。传 `None` 仅做软降权。 |
 | `export_dir` | 可选目录路径（字符串或 `Path`），默认 `None`。指定时，二阶段拟合成功后同步写入 `<export_dir>/calibration_viz.zip`，供 `viz_compare_frames.py` 读取。 |
 | `reviewed_corners` | 默认空。每条包含 `frame`、`key_id`、`target`（标称 XYZ，米）、`paint`（原图 XY，像素）。复核接口支持地标 1、4、5、24、25、28，在该帧已有观测上替换坐标，残差乘数设为 √2。已由上游完成替换的，可直接传逐帧 `pts2d` 和 `observation_weights`。 |
 | `detection_workers` | 1、2 或 4，默认 4。1 在调用进程中处理图像。2、4 使用 spawn 工作进程，按帧通过进程间通信传 BGR 数组，收回采样点。Windows 脚本用 `if __name__ == "__main__":` 保护启动入口。多进程传图会产生内存复制。 |
@@ -60,14 +76,14 @@ def calibrate_warmup(records, images_by_id, graphics_by_id, tripod,
 
 光轴近邻分支在 5° 范围内为每帧提名最多 3 帧，使用已有的 `local_features_mask`。空间分支按可见球场重叠选帧对，从完整缓存里按球场网格筛选特征，两端都排除遮挡。
 
-复现本场 52 帧时，可在输入适配层用 `joinestimate.matching.sift_occlusions.frame_occlusions(records, broadcast_mask_dir)` 一次性取得原方案的完整遮罩，然后按 ID 传入 `sift_mask`。历史逐帧 PNG 只存附加图形，这个适配器还合并了固定台标区域和字幕复核结果。其他比赛由宿主提供各自的完整图形遮罩。
+复现本场 52 帧时，可在输入适配层从 `virtualads.calibration.ptz_joint.matching.sift_occlusions` 导入 `frame_occlusions`，调用 `frame_occlusions(records, broadcast_mask_dir)` 一次性取得原方案的完整遮罩，然后按 ID 传入 `sift_mask`。历史逐帧 PNG 只存附加图形，这个适配器还合并了固定台标区域和字幕复核结果。其他比赛由宿主提供各自的完整图形遮罩。
 
 ### 独立匹配接口 match_keyframes
 
 `match_keyframes(frames, *, device=None, matcher=None) -> list[SiftMatch]` 一次完成光轴近邻和球场部分重叠两种匹配，以及两分支的去重、加权和遮挡复查。
 
 ```python
-from calibration_api import match_keyframes, calibrate_keyframes
+from virtualads.calibration.ptz_joint import match_keyframes, calibrate_keyframes
 
 matches = match_keyframes(frames, device="cuda:0")
 result = calibrate_keyframes(frames, tripod_init=tripod, matches=matches)
@@ -81,6 +97,30 @@ result = calibrate_keyframes(frames, tripod_init=tripod, matches=matches)
 
 `calibrate_keyframes(..., matches=matches)` 使用传入的点对，按当前 `frames` 的遮罩复查后求解，宿主此时可以省略描述子。相同帧、相同遮罩下，独立入口的返回值与自动匹配路径的 `result.matches` 逐行一致。需要单独查看候选时，光轴分支的 `camera_neighbor_pairs` 返回输入列表下标和夹角，空间分支的 `overlap_pairs` 同时返回球场重叠信息。[光轴近邻](../joinestimate/matching/match_frames.py) · [球场部分重叠](../joinestimate/matching/match_spatial_frames.py)
 
+### 一阶段后的几何一致性检查
+
+第一阶段完成后，系统按拟合的场长、场宽和逐帧带畸变相机重新检测白漆，同一次检测既提供二阶段线约束，也提供全局交点核查依据。全局点的分数为检测位置与一阶段投影的欧氏像素距离。SIFT 将两端视线分别投影到对方帧，取双向欧氏像素误差的均方根。光轴近邻和部分重叠匹配沿用各自的初始残差乘数。[一致性检查实现](../joinestimate/solver/stage1_consensus.py)
+
+所有像素阈值按原图高度乘以 `H/1080`。在 1080p 下，分数 `r` 超过全局 8 px 或 SIFT 16 px 时，将原残差乘数乘以 `sqrt(t/r)`，其中 `t` 为对应软阈值。几何有效、低于或等于软阈值的点保留原乘数。相机后方的投影和原有零权继续按零权处理。各乘数在二阶段固定，点坐标和顺序保留。
+
+全局偏差严格大于 65 px 时，只有可见的固定地面交点才可能被排除。程序在去畸变像素上拟合与该地标相交的具名白线，要求至少有三个分离的有效漆心，沿线跨度至少 40 px，最大法向离散不超过 4 px。检测点及白漆支撑都排除人员框和 `sift_mask`。若一阶段投影距其中一条受支撑的同名线不超过 12 px，而网络点距该线至少 18 px、且比投影多偏至少 10 px，则将该观测的残差乘数置零。无可靠同名线、超出实际采样范围、圆弧或非地面地标均保留软权重。通过 `reviewed_corners` 显式标识的复核交点同样保留软权重；只传替换后的坐标及权重不会标识复核身份。
+
+复现前版软降权配置时，显式传入 `post_stage1_global_px=25, post_stage1_sift_px=12, post_stage1_global_reject_px=None`。设 `post_stage1_filter=False` 则二阶段直接使用原始点权重。新默认基于同一场比赛的两批采样选定，跨比赛使用可用下列报告核对实际影响。
+
+```python
+audit = result.stage2["post_stage1_filter"]
+if audit["enabled"]:
+    for name in ("global", "sift"):
+        group = audit[name]
+        print(name, group["downweighted"], group["active_before"], group["p90_px"])
+    for point in audit["global"]["candidates"]:
+        if point["reason"] == "paint_conflict":
+            print(point["frame_id"], point["key_id"], point["error_px"], point["lines"])
+weights = result.matches[0]["stage2_residual_weights"]
+```
+
+`total` 是该类观测数量，`active_before/active_after` 是非零乘数数量，`downweighted` 包含本次降至零的点。`global.hard_rejected` 仅统计因白漆冲突排除的点。`global.candidates` 逐个列出超出硬阈值的有效候选、原始行号、地标 ID、判断依据和同名线法向距离。中位数和 P90 使用原来有权、能投影到相机前方的观测。`mass_before/mass_after` 是原、新乘数的平方和。关闭时报告为 `{"enabled": false}`。标准求解报告中的全局点与 SIFT 像素均值继续按原观测集合评估，供开关前后比较。
+
 ### 上游提供的 SiftMatch
 
 每条记录使用 `frame_id_i`、`frame_id_j` 标识两个不同的业务帧号，`pts_cur (M,2)` 属于 i 帧，`pts_nb (M,2)` 属于 j 帧，均为原图带畸变像素。`residual_weights (M,)` 是可选非负残差乘数，默认 1；历史混合图复算时应原样传入其 1 和 0.1 权重。接口按照实际数组重算 `num_matches`，同步过滤两端坐标和权重，保留至少 10 对有效点的边。未知帧号、自环、重复无向边会抛出 `ValueError`。外部点对的描述子匹配和 RANSAC 由提供方完成。
@@ -91,12 +131,13 @@ result = calibrate_keyframes(frames, tripod_init=tripod, matches=matches)
 |---|---|
 | `cameras[frame_id]` | 二阶段相机字典，含原始 `frame_id`、CPU float64 `K (3,3)`、`w2c (4,4)`、逐帧 `dist_coeffs (C,)`、`camera_params (3,)`。后者依次为垂直视场角、pan、tilt，全部用弧度。 |
 | `cameras[frame_id]["gbpts_3d"]` | `(N,3)`，按最终长宽计算的物理世界坐标，行序与该帧输入地标一致。 |
+| `cameras[frame_id]["observation_weights"]` | `(N,)`，二阶段实际使用的全局点残差乘数，与输入 `kpidx` 同序。 |
 | `cameras[frame_id]["line_samples"]` | 实际参加第二阶段拟合的标线名 → `(P,2)` 原图像素，包括中圈。该帧无可用白漆时为空字典。 |
 | `pitch_length_m`、`pitch_width_m` | 本批共享的物理场长、场宽，单位米。下游用它们定位边线、禁区和固定广告。 |
 | `tripod_params`、`distort_params` | 共享机位及 roll 的 `(4,)` 数组、共享畸变多项式 `(C,P)`。逐帧 k 值满足 `np.polyval(distort_params[c], K[0,0] / H)`。 |
-| `matches` | 实际安装到能量函数的帧对列表。每项包含原始两端帧号、过滤后的两端坐标、逐点残差乘数和点数，可直接作为下次同输入复算的 `matches`。 |
+| `matches` | 通过遮罩的帧对与两端坐标。逐点 `residual_weights` 保留一阶段原始乘数，`stage2_residual_weights` 给出二阶段实际乘数。可原样作为下一次调用的 `matches`，标定器从原始乘数重新计算，避免重复降权。 |
 | `stage1`、`stage2` | 求解报告。含 `nfev`、`njev`、`block_costs`、`observations`、`global_reprojection_px`（全局点平均欧氏像素误差）、`sift_bidirectional_px`（共享光心下双向对应点的平均欧氏像素误差）。`block_costs` 是加权代价。 |
-| `timing` | 秒。包括 `matching_seconds`（含图的最终过滤与组装）、`stage1_solve_seconds`、`detection_wall_seconds`、`stage2_solve_seconds` 和整个调用的 `total_wall_seconds`。总时间另含输入整理、初始化和结果组装。 |
+| `timing` | 秒。包括 `matching_seconds`（含图的最终过滤与组装）、`stage1_solve_seconds`、`post_stage1_filter_seconds`（关闭时为零）、`detection_wall_seconds`、`stage2_solve_seconds` 和整个调用的 `total_wall_seconds`。总时间另含输入整理、初始化和结果组装。 |
 
 调用同步返回完整批次。输入形状、遮罩尺寸、帧号关系无效，或数据缺少约束共享长宽的观测时会抛出异常；求解未收敛时抛出 `RuntimeError`。宿主在成功返回后整体替换该机位的标定结果。调用过程中保持解码缓冲区稳定，返回后可以释放本批原图和 SIFT 描述子。
 
@@ -112,13 +153,19 @@ result = calibrate_keyframes(frames, tripod_init=tripod, visualization_dir="outp
 
 函数返回后打开 `outputs/match01/gallery/index.html`。仅传图库目录时，绘制使用的临时观测包会自动清理。同时传 `export_dir` 可保留观测包，供以后重新绘制。准备观测包和绘制图库的耗时分别见 `result.timing["export_seconds"]` 和 `result.timing["visualization_seconds"]`。在在线初始化进程中设置 `config.joinestimate_visualization_dir` 即可启用，图库按 checkpoint 文件名分子目录。命中 checkpoint 时跳过求解和绘制。
 
-在 VirtualAds 宿主中部署时，解压配套源码包，使用其中的 `joinestimate.calibration_api` 和同版 `viz_compare_frames.py`。[下载在线部署包](../online_integration/joinestimate_online_integration.zip)
+部署 ZIP 中的 `joinestimate/` 与仓库内层运行包使用同一份源码，同级提供 VirtualAds 适配示例、传统图库命令和核心依赖清单。维护者在仓库根运行 `python online_integration/build_bundle.py` 可从当前源码重建 ZIP。[下载在线部署包](../online_integration/joinestimate_online_integration.zip)
 
 ```python
 result = calibrate_keyframes(frames, tripod_init=tripod, export_dir="outputs/match01")
 ```
 
-从仓库根目录或配套的在线部署目录生成图库：
+宿主安装后，可从任意工作目录用模块命令重绘。输入、输出可以传绝对路径。
+
+```bash
+python -m virtualads.calibration.ptz_joint.viz_compare_frames --export_dir outputs/match01 --out_dir outputs/match01/gallery
+```
+
+从仓库根目录或配套的在线部署目录也可使用原命令。
 
 ```bash
 python viz_compare_frames.py --export_dir outputs/match01 --out_dir outputs/match01/gallery
@@ -127,6 +174,8 @@ python viz_compare_frames.py --export_dir outputs/match01 --out_dir outputs/matc
 打开 `outputs/match01/gallery/index.html` 查看每帧的初始与最终投影、相机参数、全局点、SIFT 和白线约束点。`sift_pairs.html` 可逐对核对两帧的匹配位置。压缩包按原视频帧号保存无损原图、输入和最终相机、共享机位、畸变曲线、场地尺寸，以及求解实际采用的全局点、过滤后的 SIFT 对应和二阶段白线采样。可把压缩包复制到另一台机器的目录，再对该目录运行同一条命令。绘制时直接使用记录的观测。
 
 同一导出目录对应一个 `calibration_viz.zip`。再次成功导出到该目录会替换这个文件；需要比较多次结果时，为每次调用传不同目录。`result.timing["total_wall_seconds"]` 统计标定耗时，另外通过 `result.timing["export_seconds"]` 读取本次写盘耗时。默认内存调用不产生导出文件。
+
+归档内 `observations.json` 的 `matches[].residual_weights` 和每帧 `global.observation_weights` 对应二阶段有效乘数；原始值分别在 `matches[].input_residual_weights` 和帧级 `input_observation_weights`。归档保留零权行供核对，图库绘制非零权约束。打开旧版归档仍可使用原有字段。
 
 通过 `InitKeyFrameOnlineProcess` 接入时，可设置 `config.joinestimate_export_dir = "outputs/online"`。宿主按照 checkpoint 文件名分目录，例如首轮导出到 `outputs/online/tripod_params_checkpoint1`。命中已有 checkpoint 时沿用原有短路逻辑，只有实际运行联合优化的轮次会生成归档。
 
@@ -144,7 +193,7 @@ def render_calibrated_keyframe(result, renderer, packet, frame_bgr, imgs_raw):
 
 广告上的白线保留使用白线分割模块的 `process_projected` 生成保护 alpha。使用相同相机把端点投到去畸变画面，再将 alpha 映射回原图，随前景遮罩参加渲染。`line_samples` 用于标定残差和复核。若直接调用 OpenCV 的 `projectPoints`，可将返回的一项或两项径向系数补零至五项；传给 `render_img` 的是该帧原有的 `dist_coeffs`。
 
-返回的相机只覆盖本批 ID。对后续视频帧，宿主提供该帧的 `[fovy,pan,tilt]`，可用 `utils.parse_params((H,W), ptz_rad, result.tripod_params, result.distort_params)` 生成其 `K,w2c,dist_coeffs`。离散关键帧单独回放时，每帧前调用 `renderer.reset_history()`；连续视频沿用该路的相机历史。
+返回的相机覆盖本批 ID。对后续视频帧，宿主提供该帧的 `[fovy,pan,tilt]`，从 `virtualads.calibration.ptz_joint.utils` 导入 `parse_params`，调用 `parse_params((H,W), ptz_rad, result.tripod_params, result.distort_params)` 生成其 `K,w2c,dist_coeffs`。用 `global_world(nominal_pts3d, kpidx, result.pitch_width_m, result.pitch_length_m)` 可将后续帧的标称全局关键点转换到估计出的实际场地。离散关键帧单独回放时，每帧前调用 `renderer.reset_history()`；连续视频沿用该路的相机历史。
 
 同进程 GPU 联调使用 Python 3.12、NumPy 2.2.6、SciPy 1.18.1、OpenCV 5.0.0、PyTorch 2.9.1+cu128 和 triton-windows 3.5.1.post24。渲染器单独部署的锁文件固定 NumPy 2.5.2，复现本页逐元素基准时请在联合环境选用 2.2.6。此次固定版位使用 `RenderOptions(frame_layout="HWC", ad_layout="HWC", warp_align_corners=True, distortion_align_corners=True)`。
 
@@ -173,6 +222,8 @@ python analysis/run_two_stage.py raw_original --out $out --detection-workers 4
 ```
 
 `prepare` 将输入位置、缓存哈希和 Jacobian 模式写入 `plan.json`。省略 `--partial-jacobian` 时使用原稀疏数值差分。检测支持 1、2、4 个工作进程。Windows 宿主若在 Python 中调用，应从受 `if __name__ == "__main__"` 保护的入口启动；已有服务也可以直接启动上述 CLI。遇到 Windows 进程池无效句柄时，可用新的任务目录和 `--detection-workers 1` 重跑。任务完成以进程成功退出并生成二阶段结果为准。
+
+新建文件任务默认启用一阶段后的几何检查。在 `prepare` 时传 `--no-post-stage1-filter` 可创建原始权重对照。读取未记录此选项的历史 `plan.json` 时沿用原先的权重。
 
 | 文件（位于输出目录的 `raw_original/` 下） | 消费方式 |
 |---|---|

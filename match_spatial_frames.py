@@ -6,23 +6,23 @@ from tempfile import NamedTemporaryFile
 import cv2
 import numpy as np
 import torch
-from lightglue import LightGlue
 
-from joint_refine_estimate import find_frame_path, load_warmup_data
-from joinestimate.matching.sift_occlusions import frame_occlusions, resolve_mask_dir
-from joinestimate.matching.match_spatial_frames import (
-    GRID,
-    cells,
-    image_size,
-    pitch_mask,
-    feature_pool,
-    footprints,
-    overlap_pairs,
-    balanced_inliers,
-    verify_pair,
-    select_graph,
-    match_pitch_views,
-)
+if __package__:
+    from .joinestimate.joint_refine_estimate import find_frame_path, load_warmup_data
+    from .joinestimate.matching.match_frames import make_sift_matcher
+    from .joinestimate.matching.sift_occlusions import frame_occlusions, resolve_mask_dir
+    from .joinestimate.matching.match_spatial_frames import (
+        GRID, cells, image_size, pitch_mask, feature_pool, footprints, overlap_pairs, balanced_inliers,
+        verify_pair, select_graph, match_pitch_views,
+    )
+else:
+    from joint_refine_estimate import find_frame_path, load_warmup_data
+    from joinestimate.matching.match_frames import make_sift_matcher
+    from joinestimate.matching.sift_occlusions import frame_occlusions, resolve_mask_dir
+    from joinestimate.matching.match_spatial_frames import (
+        GRID, cells, image_size, pitch_mask, feature_pool, footprints, overlap_pairs, balanced_inliers,
+        verify_pair, select_graph, match_pitch_views,
+    )
 
 __all__ = [
     "GRID", "balanced_inliers", "cells", "feature_pool", "footprints", "image_size",
@@ -38,7 +38,7 @@ def run(args):
     frames = load_warmup_data(args.data_dir)
     masks = frame_occlusions(frames, resolve_mask_dir(args.data_dir, args.sift_mask_dir))
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    matcher = LightGlue(features="sift").eval().to(device)
+    matcher = make_sift_matcher(device)
 
     def images():
         for frame in frames:
@@ -61,7 +61,10 @@ def run(args):
     finally:
         temp.unlink(missing_ok=True)
     print(f"{len(selected)} edges / {sum(r['num_matches'] for r in selected)} observations saved to {args.output}", flush=True)
-    from analysis.matching.spatial_match_quality import report
+    if __package__:
+        from .analysis.matching.spatial_match_quality import report
+    else:
+        from analysis.matching.spatial_match_quality import report
     report(frames, selected, overlap, args, feature_stats, candidate_count, record_count)
 
 

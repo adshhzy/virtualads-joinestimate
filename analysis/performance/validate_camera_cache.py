@@ -172,7 +172,7 @@ if __name__ == "__main__":
     results=[validate_case(args.root,case,stage,reference,args.out,args.repetitions)
              for case in ("raw_original","mount_plus") for stage in ("stage1","stage2")]
     report=dict(reference_utils=str(reference_path),reference_sha256=reference_hash,
-                optimized_sha256=file_digest(PROJECT/"utils.py"),
+                optimized_sha256=file_digest(Path(utils.__file__)),
                 threads={name:os.environ.get(name) for name in
                          ("OPENBLAS_NUM_THREADS","OMP_NUM_THREADS","MKL_NUM_THREADS")},
                 results=results,

@@ -79,6 +79,23 @@ class SharedWidthTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "68 m"):
             WidthGeometry(OfflineProblem(self.saved))
 
+    def test_zero_weight_boundaries_do_not_constrain_width(self):
+        kw = self.saved["estimate_kwargs"]
+        kw["paired_lines_lst"] = [{}]
+        weights = np.array([0., 0., 1., 1., 1.])
+        kw["gb_matching_dict"]["observation_weights"] = [weights]
+        geometry = WidthGeometry(OfflineProblem(self.saved))
+        self.assertFalse(geometry.global_counts)
+        self.assertFalse(geometry.tangent_counts)
+        self.assertFalse(geometry.width_rows.any())
+        with self.assertRaisesRegex(ValueError, "No boundary or tangent observations"):
+            fit(self.saved, mode="joint")
+
+        weights[1] = .1
+        geometry = WidthGeometry(OfflineProblem(self.saved))
+        self.assertEqual(geometry.global_counts, {28: 1})
+        np.testing.assert_array_equal(np.flatnonzero(geometry.width_rows), [2, 3])
+
     def test_visualizer_resizes_entire_boundary_and_keeps_interior_arcs(self):
         expected = []
         for nominal in np.asarray(line_world_coords_3D):

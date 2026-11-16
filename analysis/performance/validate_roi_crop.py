@@ -156,10 +156,10 @@ def main(args):
                  optimized_detection_wall_seconds=wall,optimized_image_read_seconds=sum(f['image_read_seconds'] for f in optimized_frames),
                  protected_files_unchanged=True,protected_file_count=len(hashes),protected_sha256=hashes,bboxes_sha256=bbox_hash,
                  detector_settings=plan['detector'],numpy=np.__version__,opencv=cv2.__version__,cv2_threads=cv2.getNumThreads(),
-                 implementation_sha256=digest(PROJECT/'soccer_lsd.py'),
+                 implementation_sha256=digest(PROJECT/'joinestimate/soccer_lsd.py'),
                  note='Per-ROI old/new timings are interleaved on the same image; detector timing is a second optimized-only pass. Original detector runtime is the existing authoritative run. No solver ran.')
     (args.out/'summary.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
-    for name in ('soccer_lsd.py','analysis/performance/validate_roi_crop.py','tests/test_rotated_crop.py'):
+    for name in ('joinestimate/soccer_lsd.py','analysis/performance/validate_roi_crop.py','tests/test_rotated_crop.py'):
         target=args.out/'source'/name
         target.parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(PROJECT/name,target)

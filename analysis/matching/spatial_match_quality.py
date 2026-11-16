@@ -8,9 +8,16 @@ import networkx as nx
 import numpy as np
 import torch
 
-from joint_refine_estimate import find_frame_path
-from joinestimate.matching.match_frames import warp_error
-from utils import project, undistort_2d_points
+if __package__ and __package__.endswith(".analysis.matching"):
+    from ...joinestimate.joint_refine_estimate import find_frame_path
+    from ...joinestimate.matching.match_frames import warp_error
+    from ...joinestimate.matching.match_spatial_frames import cells, image_size
+    from ...joinestimate.utils import project, undistort_2d_points
+else:
+    from joint_refine_estimate import find_frame_path
+    from joinestimate.matching.match_frames import warp_error
+    from joinestimate.matching.match_spatial_frames import cells, image_size
+    from utils import project, undistort_2d_points
 
 
 def quantiles(values):
@@ -26,7 +33,6 @@ def symmetric_error(H, a, b):
 
 
 def score_graph(records, frames, overlap):
-    from joinestimate.matching.match_spatial_frames import cells, image_size
     ids = [int(f["index"]) for f in frames]
     pos = {fid: i for i, fid in enumerate(ids)}
     sizes = [image_size(f) for f in frames]
@@ -194,7 +200,6 @@ def examples(frames, by_id, selected, old_pts, new_pts, frame_dir, out):
             im = cv2.imread(find_frame_path(frame_dir, fid))
             tiles.append(cv2.resize(im, (720,405)))
         board = np.concatenate(tiles,axis=1)
-        from joinestimate.matching.match_spatial_frames import image_size
         scale0, scale1 = (np.array([720, 405]) / image_size(frames[by_id[fid]]) for fid in (a, b))
         for k, (u, v) in enumerate(zip(r["pts_cur"], r["pts_nb"])):
             p0 = tuple(np.rint(u * scale0).astype(int))

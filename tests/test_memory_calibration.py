@@ -136,6 +136,75 @@ class InMemoryCalibrationTests(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 calibrate_keyframes(batch, tripod_init=tripod, matches=records, detection_workers=1)
 
+    def test_stage2_uses_fresh_paint_respects_frame_mask_and_allows_soft_only(self):
+        frames, tripod, match = make_inputs()
+        row = frames[0]
+        corner = list(row["kpidx"]).index(1)
+        row["gbpts_2d"][corner] += [25., 0.]
+        row["observation_weights"] = np.ones(len(row["kpidx"]))
+        row["observation_weights"][corner] = .05
+        line = np.array([[0., -34., 0.], [0., 34., 0.]])
+        pixels = project(np.linspace(*line, 9), row["K"], row["w2c"], row["dist_coeffs"])
+        detected = [({"Middle line": {"3d_line": line, "2d_pts": pixels}}, {}, {}), ({}, {}, {})]
+        options = dict(matches=[match], tripod_init=tripod, distort_init=[[0.]], detection_workers=1)
+        with patch("calibration_api.measure_frames", return_value=detected):
+            hard = calibrate_keyframes(frames, **options)
+            soft = calibrate_keyframes(frames, post_stage1_global_reject_px=None, **options)
+            x, y = np.rint(row["gbpts_2d"][corner]).astype(int)
+            row["sift_mask"] = np.zeros(row["image_bgr"].shape[:2], dtype=bool)
+            row["sift_mask"][y, x] = True
+            masked = calibrate_keyframes(frames, **options)
+
+        global_report = hard.stage2["post_stage1_filter"]["global"]
+        self.assertEqual(global_report["hard_rejected"], 1)
+        rejected, = global_report["candidates"]
+        self.assertEqual((rejected["frame_id"], rejected["key_id"], rejected["reason"]),
+                         (91000, 1, "paint_conflict"))
+        self.assertEqual(hard.cameras[91000]["observation_weights"][corner], 0.)
+        self.assertIsNone(soft.stage2["post_stage1_filter"]["global"]["reject_threshold_px"])
+        self.assertEqual(masked.stage2["post_stage1_filter"]["global"]["candidates"][0]["reason"],
+                         "masked_or_outside")
+        soft_weight = soft.cameras[91000]["observation_weights"][corner]
+        self.assertGreater(soft_weight, 0.)
+        self.assertLess(soft_weight, row["observation_weights"][corner])
+        self.assertEqual(masked.cameras[91000]["observation_weights"][corner], soft_weight)
+        np.testing.assert_array_equal(hard.matches[0]["stage2_residual_weights"],
+                                      soft.matches[0]["stage2_residual_weights"])
+
+    def test_consensus_keeps_replay_weights_and_exports_effective_weights(self):
+        frames, tripod, match = make_inputs()
+        frames[0]["gbpts_2d"][5] += [20., 4.]
+        match["pts_nb"][-1] += [26., -4.]
+        prior = match["residual_weights"].copy()
+        args = dict(tripod_init=tripod, distort_init=[[0.]], detection_workers=1)
+        with TemporaryDirectory() as folder:
+            result = calibrate_keyframes(frames, matches=[match], export_dir=folder, **args)
+            edge, = result.matches
+            report = result.stage2["post_stage1_filter"]
+            self.assertTrue(report["enabled"])
+            self.assertGreater(report["global"]["downweighted"], 0)
+            self.assertGreater(report["sift"]["downweighted"], 0)
+            self.assertLess(edge["stage2_residual_weights"][-1], edge["residual_weights"][-1])
+            reduced = result.cameras[91000]["observation_weights"]
+            self.assertLess(reduced[5], 1.)
+            self.assertNotIn("observation_weights", frames[0])
+            np.testing.assert_array_equal(match["residual_weights"], prior)
+            with ZipFile(Path(folder) / "calibration_viz.zip") as archive:
+                snapshot = json.loads(archive.read("observations.json"))
+            exported, = snapshot["matches"]
+            np.testing.assert_array_equal(exported["residual_weights"], edge["stage2_residual_weights"])
+            np.testing.assert_array_equal(exported["input_residual_weights"], edge["residual_weights"])
+            np.testing.assert_array_equal(snapshot["frames"][0]["global"]["observation_weights"], reduced)
+            self.assertEqual(snapshot["post_stage1_filter"], report)
+
+        replay = calibrate_keyframes(frames, matches=result.matches, **args)
+        np.testing.assert_array_equal(replay.matches[0]["stage2_residual_weights"], edge["stage2_residual_weights"])
+        np.testing.assert_allclose(replay.tripod_params, result.tripod_params)
+        original = calibrate_keyframes(frames, matches=result.matches, post_stage1_filter=False, **args)
+        self.assertFalse(original.stage2["post_stage1_filter"]["enabled"])
+        np.testing.assert_array_equal(original.matches[0]["stage2_residual_weights"], edge["residual_weights"])
+        np.testing.assert_array_equal(original.cameras[91000]["observation_weights"], np.ones(len(reduced)))
+
     def test_export_replays_exact_solver_observations_without_source_files(self):
         from viz_compare_frames import main as render
 

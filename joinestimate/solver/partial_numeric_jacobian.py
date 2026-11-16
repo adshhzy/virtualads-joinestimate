@@ -4,7 +4,7 @@ from time import perf_counter
 import numpy as np
 from scipy.optimize._numdiff import approx_derivative, group_columns
 
-import utils
+from .. import utils
 
 
 class _Group:

@@ -133,12 +133,17 @@ class InitKeyFrameOnlineProcess(Process):
             tripod_params = np.load(tripod_params_checkpoint)
             distort_params = self.init_distort_params.copy()  # 场边广告
         else:
+            from importlib.util import find_spec
             from multiprocessing import current_process
             from pathlib import Path
 
             import cv2
             import torch
-            from joinestimate.calibration_api import calibrate_keyframes
+            # A packaged VirtualAds process can keep the calibration package beside this file.
+            if __package__ and find_spec(f"{__package__}.joinestimate") is not None:
+                from .joinestimate import calibrate_keyframes
+            else:
+                from joinestimate import calibrate_keyframes
 
             # WarmupFrames records may only contain geometry. Resolve native pixels
             # by video ID; their grid slot and the half-size preview have different meanings.

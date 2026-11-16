@@ -20,13 +20,17 @@ from analysis.stages.initialization_study import perturbed, initial_summary
 from joinestimate.detection.parallel_paint_detection import TWO_STAGE_DETECTOR, measure_frames, validate_workers
 from joint_refine_estimate import load_warmup_data
 from joinestimate.solver.shared_pitch_width import file_digest,fit,stage2_problem,write_fit
+from joinestimate.solver.stage1_consensus import (GLOBAL_REJECT_1080P, GLOBAL_THRESHOLD_1080P,
+                                                 SIFT_THRESHOLD_1080P, reweight_stage1_observations)
+from joinestimate.matching.sift_occlusions import frame_occlusions, resolve_mask_dir
+from joinestimate.solver.corner_constraints import CORNER_IDS
 from joinestimate.sources import TWO_STAGE_SOURCES, freeze_sources
 from utils import parse_params
 
 OUT=DATA/'joint_refine_result_two_stage'
 
 
-def prepare(out, *, partial_jacobian=False):
+def prepare(out, *, partial_jacobian=False, post_stage1_filter=True):
     for path in (SOURCE/CACHE_PATH, SOURCE/'model.json'):
         if not path.is_file():
             raise FileNotFoundError(path)
@@ -38,13 +42,16 @@ def prepare(out, *, partial_jacobian=False):
     out.mkdir(parents=True)
     hashes = freeze_sources(PROJECT, out / 'run_record', TWO_STAGE_SOURCES)
     plan=dict(cases=ALL_CASES,source=str(SOURCE.resolve()),data_root=str(DATA.resolve()),
-              partial_jacobian=partial_jacobian,source_cache_sha256=file_digest(SOURCE/CACHE_PATH),
+              partial_jacobian=partial_jacobian,post_stage1_filter=post_stage1_filter,
+              point_thresholds_1080p=dict(global_threshold_px=GLOBAL_THRESHOLD_1080P,
+                                         global_reject_px=GLOBAL_REJECT_1080P, sift_threshold_px=SIFT_THRESHOLD_1080P),
+              source_cache_sha256=file_digest(SOURCE/CACHE_PATH),
               source_hashes=hashes,
               detector=TWO_STAGE_DETECTOR,
               stages=['Global points and SIFT only, with original shared PTZ/pitch/lens model and roll regularization.',
                       'Detect and resample all images using the fitted stage1 cameras and fitted pitch dimensions.',
-                      'Warm start all 166 parameters and use original global, SIFT, line and circle energy weights.'],
-              timing='compute_total_seconds sums stage1 solve, per-frame detector calls and stage2 solve. Wall timing separately recorded.')
+                      'Warm start stage two with paint and the chosen point-weight policy.'],
+              timing='compute_total_seconds sums both solves, point filtering and per-frame detector calls. Wall timing separately recorded.')
     (out/'plan.json').write_text(json.dumps(plan,indent=2),encoding='utf-8')
     print(json.dumps(plan,indent=2),flush=True)
 
@@ -108,7 +115,8 @@ def run(out,case,*,detection_workers=None,detector_cpus=None):
     Ks,poses,distort,cameras,tripod,polynomial=first
     kw=saved['estimate_kwargs']
     detect_start=perf_counter()
-    boxes={int(r['index']):r.get('bboxes') for r in load_warmup_data(DATA/'warmup_frames_dir')}
+    raw_frames = load_warmup_data(DATA/'warmup_frames_dir')
+    boxes={int(r['index']):r.get('bboxes', r.get('bbox')) for r in raw_frames}
     jobs=[]
     for i,fid in enumerate(saved['frame_ids']):
         parsed=parse_params(kw['resolution'],cameras[i],tripod,polynomial)
@@ -128,16 +136,42 @@ def run(out,case,*,detection_workers=None,detector_cpus=None):
             print(json.dumps(dict(case=case,stage='detect',frames=i+1,points=sum(sum(r['counts'].values()) for r in audit))),flush=True)
     detection_wall_seconds=perf_counter()-detect_start
     detection_seconds=sum(r['detect_seconds'] for r in audit)
-    warm=stage2_problem(saved,first,report1,marks)
+    filtered = saved
+    filter_report = {"enabled": False}
+    filter_seconds = 0.
+    if plan.get("post_stage1_filter", False):
+        filter_start = perf_counter()
+        # Plans predating paint-based rejection reproduce their original soft-only policy.
+        thresholds = plan.get("point_thresholds_1080p", dict(global_threshold_px=25., sift_threshold_px=12.,
+                                                             global_reject_px=None))
+        masks = None
+        reviewed = ()
+        if thresholds["global_reject_px"] is not None:
+            mask_dir = resolve_mask_dir(DATA/'warmup_frames_dir', saved.get("sift_mask_dir"))
+            masks = frame_occlusions(raw_frames, mask_dir)
+            corners = saved.get("corner_readings") or {}
+            reviewed = corners.get("reviewed", ())
+            if corners.get("count") and "reviewed" not in corners:
+                # Legacy caches recorded a review count and hash but no IDs.
+                reviewed = [dict(frame=fid, key_id=k) for fid in saved["frame_ids"] for k in CORNER_IDS]
+        filtered, filter_report = reweight_stage1_observations(
+            saved, first, report1, **thresholds, paint_marks=marks, reviewed_corners=reviewed,
+            occlusion_masks=masks)
+        filter_report["enabled"] = True
+        filter_seconds = perf_counter() - filter_start
+    del raw_frames
+    warm=stage2_problem(filtered,first,report1,marks)
     (folder/'sampling.json').write_text(json.dumps(audit,indent=2),encoding='utf-8')
-    verify_absolute_observations(original,warm)
+    verify_absolute_observations(filtered,warm)
     second,report2=solve(folder/'stage2',warm,case,'stage2',plan,
                          dict(stage1_solve_seconds=report1['solve_seconds'],detection_seconds=detection_seconds,
-                              detection_wall_seconds=detection_wall_seconds))
+                              detection_wall_seconds=detection_wall_seconds,
+                              post_stage1_filter=filter_report,post_stage1_filter_seconds=filter_seconds))
     timing=dict(stage1_solve_seconds=report1['solve_seconds'],detection_seconds=detection_seconds,
                 detection_wall_seconds=detection_wall_seconds,stage2_solve_seconds=report2['solve_seconds'],
-                compute_total_seconds=report1['solve_seconds']+detection_seconds+report2['solve_seconds'],
-                stage_wall_seconds=report1['solve_seconds']+detection_wall_seconds+report2['solve_seconds'],
+                post_stage1_filter_seconds=filter_seconds,
+                compute_total_seconds=report1['solve_seconds']+filter_seconds+detection_seconds+report2['solve_seconds'],
+                stage_wall_seconds=report1['solve_seconds']+filter_seconds+detection_wall_seconds+report2['solve_seconds'],
                 detection_workers=detection_workers,detector_cpus=detector_cpus,
                 detection_worker_details=list(worker_info.values()),
                 timing_definition='detection_seconds sums individual frame compute times, which overlap in parallel. '
@@ -155,6 +189,7 @@ if __name__=='__main__':
     parser.add_argument('--data-root',type=Path,help='prepare: directory containing warmup_frames and warmup_frames_dir')
     parser.add_argument('--prepared-source',type=Path,help='prepare: directory containing model.json and the solver input cache')
     parser.add_argument('--partial-jacobian',action='store_true',help='prepare: enable grouped partial numerical differences')
+    parser.add_argument('--no-post-stage1-filter',action='store_true',help='prepare: retain original point weights for stage two')
     parser.add_argument('--detection-workers',type=int,choices=(1,2,4),help='Number of paint detection workers (default 4).')
     parser.add_argument('--detector-cpus',type=int,nargs='+',help='Optional logical CPU per paint worker, e.g. 2 4 6 8.')
     args=parser.parse_args()
@@ -163,10 +198,10 @@ if __name__=='__main__':
             DATA=args.data_root.resolve()
         if args.prepared_source is not None:
             SOURCE=args.prepared_source.resolve()
-        prepare(args.out, partial_jacobian=args.partial_jacobian)
+        prepare(args.out, partial_jacobian=args.partial_jacobian, post_stage1_filter=not args.no_post_stage1_filter)
     else:
-        if args.data_root is not None or args.prepared_source is not None or args.partial_jacobian:
-            parser.error('Set data paths and Jacobian mode during prepare.')
+        if args.data_root is not None or args.prepared_source is not None or args.partial_jacobian or args.no_post_stage1_filter:
+            parser.error('Set data paths, Jacobian mode and filtering during prepare.')
         plan=json.loads((args.out/'plan.json').read_text(encoding='utf-8'))
         DATA=Path(plan.get('data_root',DATA))
         SOURCE=Path(plan['source'])

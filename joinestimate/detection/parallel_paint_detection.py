@@ -8,8 +8,9 @@ from time import perf_counter
 
 import cv2
 import numpy as np
-from joinestimate.geometry.pitch_geometry import circle_world, segment_world
-from soccer_lsd import SoccerLSD
+
+from ..geometry.pitch_geometry import circle_world, segment_world
+from ..soccer_lsd import SoccerLSD
 
 
 TWO_STAGE_DETECTOR = dict(lower_sampling="coherent", line_sample_density=.005,

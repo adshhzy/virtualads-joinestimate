@@ -5,15 +5,20 @@ import cv2
 import networkx as nx
 import numpy as np
 import torch
-from lightglue.sift import sift_to_rootsift
 from tqdm import tqdm
 
-from joinestimate.matching.match_frames import camera_gate, camera_neighbor_pairs, saved_features, warp_error
-from joinestimate.matching.sift_occlusions import clean_match_records, occlusion_mask, valid_points
-from utils import project, undistort_2d_points, unproject
+from ..utils import project, undistort_2d_points, unproject
+from .match_frames import camera_gate, camera_neighbor_pairs, saved_features, warp_error
+from .sift_occlusions import clean_match_records, occlusion_mask, valid_points
 
 
 GRID = np.array([8, 6])
+
+
+def sift_to_rootsift(descriptors, eps=1e-6):
+    """Use LightGlue's L1, square-root and L2 normalization on raw SIFT histograms."""
+    normalized = torch.nn.functional.normalize(descriptors, p=1, dim=-1, eps=eps)
+    return torch.nn.functional.normalize(normalized.clamp_min(eps).sqrt(), p=2, dim=-1, eps=eps)
 
 
 def cells(points, size):

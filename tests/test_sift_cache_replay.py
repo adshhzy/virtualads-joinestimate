@@ -67,7 +67,7 @@ class SiftReplayTests(unittest.TestCase):
             self.assertEqual(saved["loc_residual_weights"].keys(), clean.keys())
             np.testing.assert_array_equal(saved["loc_residual_weights"][0, 1], [.3, .9])
             self.assertEqual(meta["observations"]["sift_matches"], 3)
-            self.assertEqual(meta["sift_mask_dir"], str(masks))
+            self.assertEqual(Path(meta["sift_mask_dir"]), masks)
             self.assertEqual(before, cache.read_bytes())
             self.assertEqual(saved["pitch_width_options"]["length_mode"], "fixed")
             self.assertEqual(saved["pitch_width_options"]["length_m"], 105.)

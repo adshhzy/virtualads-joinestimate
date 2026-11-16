@@ -4,7 +4,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from joinestimate.geometry.pitch_geometry import CIRCLE_RADIUS_M, PITCH_GEOMETRY_VERSION, circle_world, global_world, segment_world
+from .pitch_geometry import CIRCLE_RADIUS_M, PITCH_GEOMETRY_VERSION, circle_world, global_world, segment_world
 
 
 NOMINAL_CIRCLES = {label: ((x, 0., 0.), CIRCLE_RADIUS_M) for label, x in
@@ -87,7 +87,7 @@ def subdivide(start, end, spacing=.25):
 @lru_cache(maxsize=16)
 def physical_wireframe(pitch):
     """Transform physical endpoints and arc centers before sampling distorted line segments."""
-    from utils import line_world_coords_3D
+    from ..utils import line_world_coords_3D
 
     paint, guides = [], []
     for nominal in np.asarray(line_world_coords_3D):
