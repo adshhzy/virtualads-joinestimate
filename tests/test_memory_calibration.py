@@ -41,6 +41,28 @@ def make_inputs():
 
 
 class InMemoryCalibrationTests(unittest.TestCase):
+    def test_curve_keypoint_normals_only_enter_second_fit(self):
+        from joinestimate import calibration_api as api
+
+        frames, tripod, match = make_inputs()
+        ids = np.array([31, 34, 50, 51, 46, 54])
+        world = np.column_stack((np.asarray(keypoint_world_coords_2D)[ids], np.zeros(len(ids))))
+        for row in frames:
+            row["kpidx"] = np.r_[row["kpidx"], ids]
+            row["gbpts_3d"] = np.vstack((row["gbpts_3d"], world))
+            xy = project(world, row["K"], row["w2c"], row["dist_coeffs"])
+            row["gbpts_2d"] = np.vstack((row["gbpts_2d"], xy))
+        with patch.object(api, "fit", wraps=api.fit) as fits:
+            result = calibrate_keyframes(frames, tripod_init=tripod, matches=[match], distort_init=[[0.]],
+                                         detection_workers=1, curve_keypoint_normals=True)
+        first, second = fits.call_args_list
+        self.assertFalse(first.kwargs.get("curve_keypoint_normals", False))
+        self.assertTrue(second.kwargs["curve_keypoint_normals"])
+        self.assertFalse(result.stage1["curve_keypoint_normals"])
+        self.assertEqual(result.stage2["curve_keypoint_counts"],
+                         {"Middle circle": 2, "Circle left": 2, "Circle right": 2})
+        self.assertLess(result.stage2["global_active_residual_px"], 1e-5)
+
     def test_online_curve_point_correction_uses_fitted_centers_and_limits(self):
         from joinestimate import PITCH_GEOMETRY_VERSION, ResultPitch
         from joinestimate.geometry.pitch_result import NOMINAL_CIRCLES

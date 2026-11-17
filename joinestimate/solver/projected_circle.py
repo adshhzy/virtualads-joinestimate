@@ -3,17 +3,38 @@ import cv2
 import numpy as np
 from scipy.optimize import minimize_scalar
 
-from ..geometry.pitch_geometry import arc_angles
+from ..geometry.pitch_geometry import PENALTY_ARC_KEYPOINT_IDS, PENALTY_ARC_LABELS, arc_angles
 
 _STEP = 2 * np.pi / 128
 _GRID = np.arange(128) * _STEP
 _ZERO = np.zeros(3)
 _DIFFERENCE = 1e-4  # radians, for derivatives of the projected curve (all in float64)
 
+CURVE_KEYPOINT_IDS = dict(zip(
+    ("Middle circle", *PENALTY_ARC_LABELS),
+    ((37, 38, 41, 42, 47, 48, 49, 51, 52, 53), *PENALTY_ARC_KEYPOINT_IDS),
+    strict=True,
+))
+_CURVE_GROUP = np.full(57, -1, dtype=np.intp)
+for _index, _ids in enumerate(CURVE_KEYPOINT_IDS.values()):
+    _CURVE_GROUP[list(_ids)] = _index
 
-def normal_pixel_distance(observed, geometry, K, w2c, dist_coeffs):
-    """Signed outward-normal pixel distance to the closed, projected center circle."""
-    return _curve_residual(observed, geometry, K, w2c, dist_coeffs, None)
+
+def normal_pixel_distance(observed, geometry, K, w2c, dist_coeffs, *, interval=None):
+    """Signed outward-normal displacement at the nearest point on a circle or finite arc."""
+    return _curve_residual(observed, geometry, K, w2c, dist_coeffs, interval, normal_only=True)
+
+
+def apply_curve_keypoint_normals(residual, ids, observed, curves, K, w2c, dist_coeffs):
+    """Overwrite the two original pixel rows with (signed normal px, zero)."""
+    groups = _CURVE_GROUP[np.asarray(ids).reshape(-1)]
+    for index, name in enumerate(CURVE_KEYPOINT_IDS):
+        selected = groups == index
+        if selected.any():
+            geometry, interval = curves[name]
+            residual[selected, 0] = normal_pixel_distance(
+                observed[selected], geometry, K, w2c, dist_coeffs, interval=interval)
+            residual[selected, 1] = 0.
 
 
 def penalty_arc_pixel_residual(observed, geometry, K, w2c, dist_coeffs, *, interval=None):
@@ -25,13 +46,13 @@ def penalty_arc_pixel_residual(observed, geometry, K, w2c, dist_coeffs, *, inter
     """
     if interval is None:
         interval = arc_angles(*geometry)
-    return _curve_residual(observed, geometry, K, w2c, dist_coeffs, interval)
+    return _curve_residual(observed, geometry, K, w2c, dist_coeffs, interval, normal_only=False)
 
 
-def _curve_residual(observed, geometry, K, w2c, dist_coeffs, interval):
+def _curve_residual(observed, geometry, K, w2c, dist_coeffs, interval, *, normal_only):
     observed = np.asarray(observed, np.float64).reshape(-1, 2)
     if not len(observed):
-        return np.empty(0) if interval is None else np.empty((0, 2))
+        return np.empty(0) if normal_only else np.empty((0, 2))
     center, radius = geometry
     camera_center = w2c[:3, :3] @ center + w2c[:3, 3]
     axes = radius * w2c[:3, :2].T
@@ -64,7 +85,7 @@ def _curve_residual(observed, geometry, K, w2c, dist_coeffs, interval):
         if interval is not None:
             max_depth = camera_center[2] + np.max(axes[0, 2] * np.cos(grid) + axes[1, 2] * np.sin(grid))
         penalty = np.full(len(observed), 4 * np.hypot(K[0, 2], K[1, 2]) + max(-max_depth, 0))
-        return penalty if interval is None else np.column_stack((penalty, np.zeros_like(penalty)))
+        return penalty if normal_only else np.column_stack((penalty, np.zeros_like(penalty)))
     delta = observed[:, None, :] - pixels[visible]
     seed = grid[visible][np.argmin(np.einsum('ijk,ijk->ij', delta, delta), axis=1)]
     lower, upper = seed - 2 * _STEP, seed + 2 * _STEP
@@ -105,7 +126,7 @@ def _curve_residual(observed, geometry, K, w2c, dist_coeffs, interval):
     if fallback.size:
         mid, tangent, _, _ = stencil(angle)
         speed = np.maximum(np.linalg.norm(tangent, axis=1), 1e-12)
-    if interval is not None:
+    if not normal_only:
         return observed - mid
     normal = np.column_stack((-tangent[:, 1], tangent[:, 0])) / speed[:, None]
     outside, _ = evaluate(angle, 1 + 1e-5)

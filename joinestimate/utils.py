@@ -23,7 +23,7 @@ import torch.multiprocessing as mp
 from tqdm import tqdm
 from .solver.corner_constraints import tripod_prior_residual
 from .geometry.pitch_geometry import PENALTY_ARC_LABELS
-from .solver.projected_circle import normal_pixel_distance, penalty_arc_pixel_residual
+from .solver.projected_circle import apply_curve_keypoint_normals, normal_pixel_distance, penalty_arc_pixel_residual
 from .solver.lower_line_residual import LOWER_MARKINGS, LOWER_MODES, lower_normal_distance, paint_weights
 
 
@@ -1318,6 +1318,7 @@ def loss_func_offline(
     tripod_prior=None,
     straight_residual='ground',
     sift_batch=None,
+    global_curve_geometry=None,
 ):
     assert len(params) > 0
     assert update_camera_params or update_tripod_params or update_distort_params
@@ -1382,7 +1383,10 @@ def loss_func_offline(
             if enable_circle_point_correction:
                 pts3d = update_pts3d_for_curve_points(pts3d, pts2d, kpidx, K, w2c, dist_coeffs)
             pts2d_proj = project(pts3d, K, w2c, dist_coeffs)
-            loss = (pts2d_proj - pts2d) * loss_weights[kpidx].reshape(-1, 1)
+            loss = pts2d_proj - pts2d
+            if global_curve_geometry is not None:
+                apply_curve_keypoint_normals(loss, kpidx, pts2d, global_curve_geometry, K, w2c, dist_coeffs)
+            loss = loss * loss_weights[kpidx].reshape(-1, 1)
             if observation_weights is not None:
                 weights = np.asarray(observation_weights[i])
                 if weights.shape != (len(pts2d),):

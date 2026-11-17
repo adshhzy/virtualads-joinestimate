@@ -177,3 +177,26 @@ $trial = 'D:/work_data/virtualAds_data/runtime_optimization_replay'
 在相同的 52 帧和缓存匹配上，正常初值的流程耗时为 71.27 → 33.17 秒，机位正向扰动为 66.46 → 30.27 秒。检测阶段的经过时间见 `detection_wall_seconds`。并行进程记录的逐帧耗时会重叠。对照入口为 `analysis/run_parallel_batch_study.py`，其 `prepare` 与 `run` 均支持 `--variant baseline|optimized`，`run` 分别指定 `--case raw_original` 或 `--case mount_plus`。在同一个新目录 `--out` 下运行两组后，用 `compare` 核对实际观测、标定和像素误差。[四进程与 SIFT 批处理实测](D:/work_data/virtualAds_data/runtime_parallel_batch/index.html)
 
 在两阶段计划中指定 `"partial_jacobian": true` 可启用局部数值差分。求解器按同一稀疏列分组和步长扰动参数，复用本次基点的加权残差，只更新对应观测的行。各阶段一次建表的耗时、累计求导时间及求导次数见 `model.json` 的 `partial_jacobian_stats`。实验入口为 `analysis/run_partial_jacobian_study.py`。它采用与上段相同的 prepare、run、compare 命令和初值选择。测试在两版上使用相同的四个独立检测子进程及临时文件传输，两组的所有原图均重新检测。[分阶段耗时与逐帧逐线误差](D:/work_data/virtualAds_data/runtime_partial_jacobian/index.html)
+
+## 二阶段圆周关键点法向约束的 A/B 对照
+
+同一场比赛的 A、B 各 52 帧分别标定。每批使用同一组输入帧、已匹配的 SIFT、机位初值及一次 k1 畸变曲线，开启自动 T/L 判定、共享场长场宽和两侧弧心估计。在相同输入上分别调用下列两次。两组一阶段参数、二阶段检测像素及阶段间权重一致。点的编号、残差定义和返回字段见[接入说明](INTEGRATION.md)。
+
+```python
+from joinestimate import calibrate_keyframes
+
+options = dict(matches=matches, tripod_init=tripod, distort_init=lens,
+               auto_junctions=True, detection_workers=2)
+baseline = calibrate_keyframes(frames, **options)
+normal = calibrate_keyframes(frames, **options, curve_keypoint_normals=True)
+```
+
+白线误差为冻结的原图漆心到带畸变投影轮廓的平均距离，单位 px。另在选定帧去掉相应曲线白漆及直接相关的圆周网络点，保留圆心、其他标线及 SIFT，重新比较两种解。每批罚球弧选取已有原图复核的 10 帧，中圈按有检测的帧序每四帧取一帧。
+
+| 曲线 | 全量复核点数 | 二维 → 法向 | 留出复核点数 | 二维 → 法向 |
+|---|---:|---:|---:|---:|
+| 中圈 | 43 | 3.749 → 2.407 | 11 | 4.060 → 2.780 |
+| 左罚球弧 | 10 | 1.012 → 0.765 | 10 | 1.005 → 0.869 |
+| 右罚球弧 | 10 | 2.333 → 2.083 | 10 | 2.319 → 2.003 |
+
+中圈全量复核在 A、B 均改善。罚球弧每侧每批仅有 5 个复核点，B 左弧全量误差从 0.772 增至 0.908 px，A 右弧从 2.337 增至 2.372 px。两批全量解的左弧心绝对差从 7.5 增至 10.0 cm，右弧心从 5.3 降至 3.4 cm，机位 Y 从 0.695 降至 0.638 m，场宽从 0.572 增至 0.589 m。在共有的 `focal/height` 区间 3.778–6.974 上，两批 k1 曲线的平均绝对差从 0.0138 增至 0.0168。这些参数差衡量对两批选帧的敏感性，现场无实测真值。生产默认沿用二维关键点约束。

@@ -17,9 +17,11 @@ from ..geometry.pitch_geometry import (BOUNDARY_IDS, LENGTH_BOUNDS, LENGTH_DEPEN
                             TANGENT_IDS, WIDTH_BOUNDS, WIDTH_DEPENDENT_IDS, arc_angles, circle_world,
                             global_world, segment_world, validate_pitch_length)
 from ..sources import SOLVER_SOURCES, file_digest
-from ..utils import parse_params, unproject
+from ..geometry.pitch_result import NOMINAL_CIRCLES
+from ..utils import loss_weights, parse_params, unproject
 from .lower_line_residual import LOWER_MARKINGS, paint_weights
 from .problem import OfflineProblem, marking_layout, nodal_distortion
+from .projected_circle import CURVE_KEYPOINT_IDS
 
 BOUNDARY_LINES = {"Side line top", TOUCHLINE, "Side line left", "Side line right", "Middle line"}
 NEAR_GAINS = {"base": 0., "moderate": 1., "strong": 2., "high": 4.}
@@ -110,7 +112,7 @@ def _global_rows(gb):
 
 class WidthGeometry:
     """Install solver-owned physical geometry in residual order, from immutable nominal rows."""
-    def __init__(self, problem, length_m=NOMINAL_LENGTH_M, joint_length=False):
+    def __init__(self, problem, length_m=NOMINAL_LENGTH_M, joint_length=False, curve_keypoint_normals=False):
         self.length_m = validate_pitch_length(length_m)
         kw = problem.kwargs
         if kw.get("enable_circle_point_correction", False):
@@ -135,12 +137,17 @@ class WidthGeometry:
             active = (np.ones(count, dtype=bool) if gb.get("observation_weights") is None
                       else np.asarray(gb["observation_weights"][frame]) != 0.)
             self.global_counts.update(map(int, ids[active & np.isin(ids, BOUNDARY_IDS)]))
-            self.tangent_counts.update(map(int, ids[active & np.isin(ids, TANGENT_IDS)]))
+            width_sensitive = np.isin(ids, WIDTH_DEPENDENT_IDS)
+            if curve_keypoint_normals:
+                # A measurement of the fixed middle circle cannot constrain pitch width.
+                width_sensitive = np.isin(ids, BOUNDARY_IDS)
+            else:
+                self.tangent_counts.update(map(int, ids[active & np.isin(ids, TANGENT_IDS)]))
             new_points.append(self.global_points[offset:offset + count])
             for side, arc_ids in enumerate(PENALTY_ARC_KEYPOINT_IDS):
                 self.arc_offset_rows[2*offset:2*(offset+count), side] = np.repeat(active & np.isin(ids, arc_ids), 2)
             offset += count
-            width_rows.extend(np.repeat(active & np.isin(ids, WIDTH_DEPENDENT_IDS), 2))
+            width_rows.extend(np.repeat(active & width_sensitive, 2))
             moving = active & np.isin(ids, LENGTH_DEPENDENT_IDS)
             length_rows.extend(np.repeat(moving, 2))
             self.length_observed |= bool(moving.any())
@@ -152,6 +159,12 @@ class WidthGeometry:
         line_source, line_targets = [], []
         self.circles = {}
         self.arc_intervals = {}
+        if curve_keypoint_normals:
+            # Include arcs even in frames where the paint detector yielded no samples.
+            # Full and partial evaluations read these same mutable trial geometries.
+            kw["global_curve_geometry"] = {
+                name: self._register_circle(name, NOMINAL_CIRCLES[name]) for name in CURVE_KEYPOINT_IDS
+            }
         for i, marks in enumerate(kw.get("paired_lines_lst") or ()):
             frame = dict(marks)
             for label, item in marks.items():
@@ -167,15 +180,10 @@ class WidthGeometry:
                 if kind == "arc":
                     # Frames often share the same penalty-arc or center-circle definition.
                     # Share solver-owned centers so every frame sees a trial length together.
-                    center, radius = circle_world(geom, NOMINAL_WIDTH_M, self.length_m)
-                    spec = tuple(geom[0]), radius
-                    if spec not in self.circles:
-                        self.circles[spec] = (center, radius)
-                    target[field] = self.circles[spec]
-                    if label in PENALTY_ARC_LABELS:
-                        if spec not in self.arc_intervals:
-                            self.arc_intervals[spec] = np.array(arc_angles(center, radius))
-                        target["arc_angle_interval"] = self.arc_intervals[spec]
+                    target[field], interval = self._register_circle(label, geom)
+                    center, radius = target[field]
+                    if interval is not None:
+                        target["arc_angle_interval"] = interval
                     if joint_length:
                         shifted, _ = circle_world(geom, NOMINAL_WIDTH_M, self.length_m + 1.)
                         length_dependent = length_evidence = np.any(center != shifted)
@@ -229,6 +237,14 @@ class WidthGeometry:
         if self.width_rows.shape != problem.labels.shape or self.length_rows.shape != problem.labels.shape:
             raise ValueError("Offline residual row layout changed.")
 
+    def _register_circle(self, label, geometry):
+        spec = tuple(geometry[0]), float(geometry[1])
+        if spec not in self.circles:
+            self.circles[spec] = circle_world(geometry, NOMINAL_WIDTH_M, self.length_m)
+        if label in PENALTY_ARC_LABELS and spec not in self.arc_intervals:
+            self.arc_intervals[spec] = np.array(arc_angles(*self.circles[spec]))
+        return self.circles[spec], self.arc_intervals.get(spec)
+
     def set_width(self, width):
         self.set_dimensions(width, self.length_m)
 
@@ -271,7 +287,9 @@ def local_row_scales(graph, weights):
 
 def fit(saved, mode="joint", width_m=68., near_weight="base", max_nfev=100, reference_rows=None,
         length_m=NOMINAL_LENGTH_M, length_mode="fixed", partial_jacobian=False,
-        estimate_penalty_arc_center_offsets=True):
+        estimate_penalty_arc_center_offsets=True, curve_keypoint_normals=False):
+    if not isinstance(curve_keypoint_normals, (bool, np.bool_)):
+        raise ValueError("curve_keypoint_normals must be a boolean.")
     if not isinstance(estimate_penalty_arc_center_offsets, (bool, np.bool_)):
         raise ValueError("estimate_penalty_arc_center_offsets must be a boolean.")
     if mode not in ("fixed", "joint") or not WIDTH_BOUNDS[0] <= width_m <= WIDTH_BOUNDS[1]:
@@ -289,7 +307,7 @@ def fit(saved, mode="joint", width_m=68., near_weight="base", max_nfev=100, refe
         raise ValueError('Unified pixel weights replace the near-only ground gain. Use near_weight=base.')
     if gain and kw.get("lower_residual", "ground") != "ground":
         raise ValueError("Near-touchline ground weight requires the ground residual.")
-    geometry = WidthGeometry(problem, length_m, joint_length=joint_length)
+    geometry = WidthGeometry(problem, length_m, joint_length=joint_length, curve_keypoint_normals=curve_keypoint_normals)
     geometry.set_width(width_m)
     z0 = problem.x0
     convert = lambda z: z
@@ -396,6 +414,7 @@ def fit(saved, mode="joint", width_m=68., near_weight="base", max_nfev=100, refe
                   penalty_arc_center_offsets_active=arc_active.tolist(),
                   penalty_arc_center_offset_bounds_m=list(PENALTY_ARC_OFFSET_BOUNDS),
                   penalty_arc_sample_counts=geometry.arc_sample_counts.tolist(),
+                  curve_keypoint_normals=bool(curve_keypoint_normals),
                   pitch_geometry_version=PITCH_GEOMETRY_VERSION,
                   width_bounds_m=list(WIDTH_BOUNDS), width_active_bound=int(solution.active_mask[width_col]) if joint_width else None,
                   near_weight=near_weight, near_gain=gain, near_by_frame=near_by_frame,
@@ -417,6 +436,18 @@ def fit(saved, mode="joint", width_m=68., near_weight="base", max_nfev=100, refe
                   boundary_line_instances=dict(geometry.line_counts),
                   tripod_params=tripod.tolist(), distort_params=poly.tolist(),
                   nodal_abscissae=None if nodes is None else nodes.tolist(), scipy=scipy.__version__, numpy=np.__version__)
+    if curve_keypoint_normals:
+        gb = kw["gb_matching_dict"]
+        weights = loss_weights[geometry.global_ids].copy()
+        if gb.get("observation_weights") is not None:
+            weights *= np.concatenate(gb["observation_weights"])
+        active = weights > 0.
+        distances = np.linalg.norm(residual[problem.labels == "global"].reshape(-1, 2)[active], axis=1)
+        report["global_active_residual_px"] = float(np.mean(distances / weights[active])) if active.any() else None
+        report["curve_keypoint_counts"] = {
+            name: int(np.count_nonzero(active & np.isin(geometry.global_ids, ids)))
+            for name, ids in CURVE_KEYPOINT_IDS.items()
+        }
     return (Ks, Ws, Ds, cams, tripod, poly), report, rows
 
 

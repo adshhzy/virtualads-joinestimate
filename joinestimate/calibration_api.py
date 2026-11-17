@@ -244,6 +244,7 @@ def calibrate_keyframes(
     visualization_dir: str | PathLike[str] | None = None,
     auto_junctions: bool = False,
     estimate_penalty_arc_center_offsets: bool = True,
+    curve_keypoint_normals: bool = False,
     post_stage1_filter: bool = True, post_stage1_global_px: float = GLOBAL_THRESHOLD_1080P,
     post_stage1_sift_px: float = SIFT_THRESHOLD_1080P, post_stage1_global_reject_px: float | None = GLOBAL_REJECT_1080P,
 ) -> CalibrationResult:
@@ -260,6 +261,8 @@ def calibrate_keyframes(
     estimate_penalty_arc_center_offsets fits a longitudinal offset (in metres) for each
     observed penalty arc in stage two. Positive shifts point toward midfield. The
     penalty spots and penalty-area fronts retain their dimensions from each goal line.
+    curve_keypoint_normals uses signed image-normal distances for perimeter landmarks
+    in stage two. The center spot and halfway-line intersections keep both pixel axes.
     export_dir writes calibration_viz.zip for viz_compare_frames.py --export_dir after fitting.
     visualization_dir renders the complete comparison gallery there before returning.
     Omitting it performs no visualization I/O. Export time is reported separately from fit time.
@@ -270,6 +273,8 @@ def calibrate_keyframes(
         raise ValueError("auto_junctions must be a boolean")
     if not isinstance(estimate_penalty_arc_center_offsets, (bool, np.bool_)):
         raise ValueError("estimate_penalty_arc_center_offsets must be a boolean")
+    if not isinstance(curve_keypoint_normals, (bool, np.bool_)):
+        raise ValueError("curve_keypoint_normals must be a boolean")
     if not isinstance(post_stage1_filter, (bool, np.bool_)):
         raise ValueError("post_stage1_filter must be a boolean")
     if not (LENGTH_BOUNDS[0] <= pitch_length_m <= LENGTH_BOUNDS[1]
@@ -332,6 +337,8 @@ def calibrate_keyframes(
         filter_seconds = perf_counter() - filter_start
     warm = stage2_problem(stage2_input, first, stage1, marks)
     warm["pitch_width_options"]["estimate_penalty_arc_center_offsets"] = bool(estimate_penalty_arc_center_offsets)
+    if curve_keypoint_normals:
+        warm["pitch_width_options"]["curve_keypoint_normals"] = True
     if auto_junctions:
         from .solver.junction_observations import prepare_auto_junctions
 
@@ -360,7 +367,8 @@ def calibrate_keyframes(
             single = np.any(normals != 0., axis=1)
             distance[single] = np.abs(np.sum(delta[single] * normals[single], axis=1))
             active_distances.extend(distance[cam["observation_weights"] > 0])
-        stage2["global_active_residual_px"] = float(np.mean(active_distances)) if active_distances else None
+        if not curve_keypoint_normals:
+            stage2["global_active_residual_px"] = float(np.mean(active_distances)) if active_distances else None
         stage2["global_reprojection_px"] = float(compute_reprojection_error(
             Ks, poses, distortions, [cam["gbpts_3d"] for cam in cameras.values()], gb["pts2d"]))
         stage2["auto_junctions"] = junction_report

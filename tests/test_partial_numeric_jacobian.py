@@ -88,6 +88,43 @@ class PartialJacobianTests(unittest.TestCase):
         self.partial = PartialNumericJacobian(self.problem, self.pattern, self.scales, self.bounds, self.unpack)
         self.assert_matches_full(self.x)
 
+    def test_curve_keypoints_follow_trial_geometry_in_sparse_derivatives(self):
+        kw = self.problem.kwargs.copy()
+        ids = np.array([1, 37, 46, 32, 50])
+        xy = np.asarray(utils.keypoint_world_coords_2D)[ids]
+        xyz = np.column_stack((xy, np.zeros(len(xy))))
+        cameras = zip(*self.problem.cameras_at(self.problem.x0)[3], strict=True)
+        pixels = [utils.project(xyz, *camera) + [1.2, -2.4] for camera in cameras]
+        weights = np.array([1., .6, .8, 0., 1.])
+        kw["gb_matching_dict"] = dict(pts3d=[xyz]*3, pts2d=pixels, kpidx=[ids]*3,
+                                      observation_weights=[weights]*3)
+        kw["paired_lines_lst"] = [{"Circle right": {"3d_circle": (np.array([41.5, 0., 0.]), 9.15),
+                                                    "2d_pts": pixels[0][3:4]}}, {}, {}]
+        problem = OfflineProblem(dict(frame_ids=self.problem.frame_ids, estimate_kwargs=kw))
+        geometry = WidthGeometry(problem, joint_length=True, curve_keypoint_normals=True)
+        # No left paint samples exist in these frames. Left network points must
+        # still follow the current field length and their supplied arc geometry.
+        pattern = hstack((problem.pattern, csr_matrix(geometry.width_rows[:, None]),
+                          csr_matrix(geometry.length_rows[:, None]), csr_matrix(geometry.arc_offset_rows)),
+                         format="csr")
+        z = np.r_[problem.x0, 66.5, 103., .25, -.12]
+
+        def unpack(trial):
+            geometry.set_dimensions(trial[-4], trial[-3], trial[-2:])
+            return trial[:-4]
+
+        def objective(trial):
+            return problem.residual(unpack(trial))
+
+        bounds = (np.full(len(z), -np.inf), np.full(len(z), np.inf))
+        jac = PartialNumericJacobian(problem, pattern, np.ones(len(problem.labels)), bounds, unpack)
+        actual = jac(z).toarray()
+        dense = approx_derivative(objective, z, method="2-point")
+        np.testing.assert_allclose(actual, dense, rtol=2.e-5, atol=2.e-4)
+        np.testing.assert_allclose(actual[2:4, -4], 0., atol=1.e-10)
+        self.assertGreater(abs(actual[4, -2]), .1)
+        np.testing.assert_array_equal(actual[6:8], 0.)
+
     def test_penalty_arc_cost_at_production_line_weight(self):
         self.problem.kwargs["line_points_total_weights"] = .25
         params = self.unpack(self.x)

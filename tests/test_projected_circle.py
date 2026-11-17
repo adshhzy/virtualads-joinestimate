@@ -4,7 +4,8 @@ import cv2
 import numpy as np
 
 from joinestimate.geometry.pitch_geometry import arc_angles, circle_world
-from joinestimate.solver.projected_circle import normal_pixel_distance, penalty_arc_pixel_residual
+from joinestimate.solver.projected_circle import (apply_curve_keypoint_normals, normal_pixel_distance,
+                                                 penalty_arc_pixel_residual)
 
 
 class ProjectedCircleTest(unittest.TestCase):
@@ -52,6 +53,26 @@ class ProjectedCircleTest(unittest.TestCase):
         self.assertEqual(residual.shape, (2,))
         self.assertTrue(np.all(np.isfinite(residual) & (residual > 2000.)))
 
+    def test_only_requested_ids_slide_along_their_own_curve(self):
+        ids = np.arange(57)
+        residual = np.tile([3., 4.], (len(ids), 1))
+        observed = np.zeros_like(residual)
+        selected = np.zeros(len(ids), dtype=bool)
+        curves = {}
+        groups = [("Middle circle", 0., [37, 38, 41, 42, 47, 48, 49, 51, 52, 53]),
+                  ("Circle left", -40., [30, 33, 36, 40, 46]),
+                  ("Circle right", 40., [32, 35, 39, 43, 54])]
+        for label, x, members in groups:
+            self.geometry = np.array([x, 0., 0.]), self.radius
+            interval = arc_angles(*self.geometry, offset_m=.25) if x else None
+            curves[label] = self.geometry, interval
+            lo, hi = interval or (0., 2*np.pi)
+            observed[members] = self.pixel(np.linspace(lo+.1, hi-.1, len(members)), self.radius)
+            selected[members] = True
+        apply_curve_keypoint_normals(residual, ids, observed, curves, self.K, self.camera, self.lens)
+        np.testing.assert_allclose(residual[selected], 0., rtol=0., atol=1.e-7)
+        np.testing.assert_array_equal(residual[~selected], np.tile([3., 4.], ((~selected).sum(), 1)))
+
     def test_distorted_penalty_arcs_stop_at_penalty_area_endpoints(self):
         for side in (-1., 1.):
             with self.subTest(side=side):
@@ -69,6 +90,11 @@ class ProjectedCircleTest(unittest.TestCase):
                 delta = np.array([-4*t[0], 2*normal, 5*t[-1]])
                 residual = penalty_arc_pixel_residual(uv+delta, self.geometry, self.K, self.camera, self.lens)
                 np.testing.assert_allclose(residual, delta, atol=1.e-7, rtol=0)
+                # A network landmark can slide along the arc even at the box front.
+                # The paint observation above keeps its full endpoint displacement.
+                keypoint_residual = normal_pixel_distance(uv+delta, self.geometry, self.K, self.camera,
+                                                          self.lens, interval=(lo, hi))
+                np.testing.assert_allclose(np.abs(keypoint_residual), [0., 2., 0.], atol=1.e-7, rtol=0)
                 # Continuing the circle a little inside the box must incur endpoint distance.
                 beyond = self.pixel([lo-.12, hi+.12], self.radius)
                 residual = penalty_arc_pixel_residual(beyond, self.geometry, self.K, self.camera, self.lens)
