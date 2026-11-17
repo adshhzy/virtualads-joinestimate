@@ -1,30 +1,13 @@
 """Freeze point weights for the second PTZ fit from the first fit's image consensus."""
 import numpy as np
 
-from ..geometry.pitch_geometry import global_world
+from ..geometry.pitch_geometry import STRAIGHT_JUNCTION_LINES as _CORNER_LINES, global_world
 from ..utils import project, undistort_2d_points, unproject, update_pts3d_for_curve_points
 
 
 GLOBAL_THRESHOLD_1080P = 8.
 SIFT_THRESHOLD_1080P = 16.
 GLOBAL_REJECT_1080P = 65.
-
-# Fixed ground intersections in the detector's PnL ordering. Goalposts, spots,
-# arc points and virtual tangent landmarks cannot be tested as straight corners.
-_CORNER_LINES = {
-    0: ("Side line top", "Side line left"), 1: ("Side line top", "Middle line"),
-    2: ("Side line top", "Side line right"),
-    3: ("Side line left", "Big rect. left top"), 4: ("Big rect. left main", "Big rect. left top"),
-    5: ("Big rect. right main", "Big rect. right top"), 6: ("Side line right", "Big rect. right top"),
-    7: ("Side line left", "Small rect. left top"), 8: ("Small rect. left main", "Small rect. left top"),
-    9: ("Small rect. right main", "Small rect. right top"), 10: ("Side line right", "Small rect. right top"),
-    19: ("Side line left", "Small rect. left bottom"), 20: ("Small rect. left main", "Small rect. left bottom"),
-    21: ("Small rect. right main", "Small rect. right bottom"), 22: ("Side line right", "Small rect. right bottom"),
-    23: ("Side line left", "Big rect. left bottom"), 24: ("Big rect. left main", "Big rect. left bottom"),
-    25: ("Big rect. right main", "Big rect. right bottom"), 26: ("Side line right", "Big rect. right bottom"),
-    27: ("Side line bottom", "Side line left"), 28: ("Side line bottom", "Middle line"),
-    29: ("Side line bottom", "Side line right"),
-}
 
 
 def _visible_pixels(points, resolution, mask):

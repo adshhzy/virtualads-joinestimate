@@ -22,7 +22,8 @@ import re
 import torch.multiprocessing as mp
 from tqdm import tqdm
 from .solver.corner_constraints import tripod_prior_residual
-from .solver.projected_circle import normal_pixel_distance
+from .geometry.pitch_geometry import PENALTY_ARC_LABELS
+from .solver.projected_circle import normal_pixel_distance, penalty_arc_pixel_residual
 from .solver.lower_line_residual import LOWER_MARKINGS, LOWER_MODES, lower_normal_distance, paint_weights
 
 
@@ -37,6 +38,9 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 CENTER_CIRCLE_RADIUS_M = 9.15
+# Neighbouring samples on a short D share image evidence. Half the pixel
+# residual reduces their pull on the adjacent penalty-area front.
+PENALTY_ARC_RESIDUAL_SCALE = 0.5
 
 keypoint_world_coords_2D = [[0., 0.], [52.5, 0.], [105., 0.], [0., 13.84], [16.5, 13.84], [88.5, 13.84], [105., 13.84],
                             [0., 24.84], [5.5, 24.84], [99.5, 24.84], [105., 24.84], [0., 30.34], [0., 30.34],
@@ -162,26 +166,35 @@ def check_if_filed_too_small(K, w2c, th=0.5):
     return False, mid_line_3d_height / 1080
 
 
-def update_pts3d_for_curve_points(pts3d, pts2d, kpidx, K, w2c, dist_coeffs):
+def update_pts3d_for_curve_points(pts3d, pts2d, kpidx, K, w2c, dist_coeffs, *, pitch=None):
+    """Snap image-derived arc landmarks in place. Pass result.pitch for calibrated geometry."""
     if len(pts2d) == 0:
-        return pts2d
+        return pts3d
     pts3d_unproj, valid_mask = unproject(pts2d, K, w2c, dist_coeffs, grounding=True)
-    radius = CENTER_CIRCLE_RADIUS_M
+    from .geometry.pitch_result import NOMINAL_CIRCLES
+
+    circles = NOMINAL_CIRCLES if pitch is None else {
+        name: pitch.circle(nominal) for name, nominal in NOMINAL_CIRCLES.items()
+    }
 
     for i in range(len(kpidx)):
         pid = kpidx[i]
 
         # 确定圆心
         if pid in middle_circle_points_index_list:
-            center = np.array([0., 0., 0.])
+            name = 'Middle circle'
         elif pid in left_circle_points_index_list:
-            center = np.array([11.0 - 52.5, 0., 0.])
+            name = 'Circle left'
         elif pid in right_circle_points_index_list:
-            center = np.array([94.0 - 52.5, 0., 0.])
+            name = 'Circle right'
         else:
             continue
 
+        center, radius = circles[name]
+        center = np.asarray(center)
         pt_3d_unproj = pts3d_unproj[i]
+        if pitch is not None and not valid_mask[i]:
+            continue
 
         # 计算从圆心到点的向量
         vec = pt_3d_unproj[:2] - center[:2]  # 只取xy平面
@@ -189,13 +202,19 @@ def update_pts3d_for_curve_points(pts3d, pts2d, kpidx, K, w2c, dist_coeffs):
 
         # 计算圆弧上最近的点：沿直线方向，长度为radius
         if distance > 0:
-            # 归一化方向向量，然后乘以半径
             direction = vec / distance
+            if pitch is not None and name != 'Middle circle':
+                lo, hi = pitch.arc_angles(NOMINAL_CIRCLES[name])
+                mid = .5 * (lo + hi)
+                angle = mid + (np.arctan2(direction[1], direction[0]) - mid + np.pi) % (2 * np.pi) - np.pi
+                angle = np.clip(angle, lo, hi)
+                direction = np.array([np.cos(angle), np.sin(angle)])
             new_xy = center[:2] + radius * direction
         else:
             # 理论上不会执行到这里，但为了数值稳定性保留
             # 使用单位向量 (1, 0) 作为默认方向
-            new_xy = center[:2] + radius * np.array([1.0, 0.0])
+            inward = -1. if pitch is not None and name == 'Circle right' else 1.
+            new_xy = center[:2] + radius * np.array([inward, 0.0])
 
         # 构建新的3D点，保持z坐标不变
         new_pts3d = np.array([new_xy[0], new_xy[1], pt_3d_unproj[2]])
@@ -1369,6 +1388,11 @@ def loss_func_offline(
                 if weights.shape != (len(pts2d),):
                     raise ValueError(f"Global observation weights do not match point count in frame {i}")
                 loss *= weights[:, None]
+            if "image_normals" in gb_matching_dict:
+                directions = gb_matching_dict["image_normals"][i]
+                selected = np.any(directions != 0., axis=1)
+                loss[selected, 0] = np.sum(loss[selected] * directions[selected], axis=1)
+                loss[selected, 1] = 0.
             loss_global.append(loss.flatten())
 
     # Local residuls
@@ -1410,7 +1434,13 @@ def loss_func_offline(
             for line_name, line_data in paired_line_dict.items():
                 # if line_name == 'Middle line':
                 #     continue
-                if 'circle' in line_name:
+                if line_name in PENALTY_ARC_LABELS:
+                    arc_points, arc = line_data['2d_pts'], line_data['3d_circle']
+                    if arc_points is not None and len(arc_points) and arc is not None:
+                        offset = penalty_arc_pixel_residual(arc_points, arc, K, w2c, dist_coeffs,
+                                                            interval=line_data.get('arc_angle_interval'))
+                        loss_line.append(offset.ravel() * PENALTY_ARC_RESIDUAL_SCALE * (line_points_total_weights / 0.25))
+                elif 'circle' in line_name:
 
                     circle_pts2d, circle_3d = line_data['2d_pts'], line_data['3d_circle']
                     if (circle_pts2d is not None) and (len(circle_pts2d) > 0) and (circle_3d is not None):
@@ -1676,7 +1706,13 @@ def loss_func_linefit(
             for line_name, line_data in paired_line_dict.items():
                 # if line_name == 'Middle line':
                 #     continue
-                if 'circle' in line_name:
+                if line_name in PENALTY_ARC_LABELS:
+                    arc_points, arc = line_data['2d_pts'], line_data['3d_circle']
+                    if arc_points is not None and len(arc_points) and arc is not None:
+                        offset = penalty_arc_pixel_residual(arc_points, arc, K, w2c, dist_coeffs,
+                                                            interval=line_data.get('arc_angle_interval'))
+                        loss_line.append(offset.ravel() * PENALTY_ARC_RESIDUAL_SCALE)
+                elif 'circle' in line_name:
 
                     circle_pts2d, circle_3d = line_data['2d_pts'], line_data['3d_circle']
                     pass

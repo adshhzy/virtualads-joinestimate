@@ -165,7 +165,7 @@ figure{margin:0}#full{display:block;background:#182326;border:1px solid #34494c;
 <ul class="legend" aria-label="对照图图例">
 <li id="sift-legend" hidden><span class="symbol sift" aria-hidden="true"></span>亮蓝十字 · SIFT 匹配点</li>
 <li><span class="symbol straight" aria-hidden="true"></span>橙色圆圈 · 直线采样点</li>
-<li><span class="symbol arc" aria-hidden="true"></span>青色菱形 · 中圈采样点</li>
+<li><span class="symbol arc" aria-hidden="true"></span>青色菱形 · 中圈及罚球弧采样点</li>
 <li><span class="symbol pitch" aria-hidden="true"></span>品红线 · 球场模型投影</li>
 <li id="observed-legend" hidden><span class="symbol observed" aria-hidden="true"></span>黄点 · 全局关键点观测</li>
 <li id="projected-legend" hidden><span class="symbol projected" aria-hidden="true"></span>绿色圆环 · 全局关键点投影</li>
@@ -174,7 +174,7 @@ figure{margin:0}#full{display:block;background:#182326;border:1px solid #34494c;
 <figcaption>左侧为初始标定，右侧为优化结果。点击图片可打开全分辨率对照图，左右方向键可切换帧。</figcaption></figure>
 <div class="stats">
 <p id="global-stat" hidden>全局关键点 <strong id="global-count"></strong></p>
-<p>直线采样点 <strong id="straight"></strong></p><p>中圈采样点 <strong id="arc"></strong></p>
+<p>直线采样点 <strong id="straight"></strong></p><p>圆弧采样点 <strong id="arc"></strong></p>
 <p>球场已知点平均重投影误差 <strong id="errors"></strong></p>
 <p id="unique-stat" title="同一像素与其他多帧匹配时只计一次。" hidden>本帧 SIFT 匹配像素（去重） <strong id="sift-unique"></strong></p>
 <p id="observation-stat" title="每个保留帧对中的本帧端点各计一次。" hidden>SIFT 匹配观测（按帧对累计） <strong id="sift-observations"></strong></p>
@@ -195,6 +195,7 @@ const frames = JSON.parse(el("frames").textContent);
 const generation = document.querySelector('meta[name="gallery-generation"]').content;
 const names = new Map([
   ["Middle circle","中圈"],["Middle line","中线"],["Side line bottom","下侧边线"],
+  ["Circle left","左侧罚球弧"],["Circle right","右侧罚球弧"],
   ["Side line top","上侧边线"],["Side line left","左侧球门线"],["Side line right","右侧球门线"],
   ["Big rect. left main","左侧禁区前沿"],["Big rect. left bottom","左侧禁区下边"],
   ["Big rect. right main","右侧禁区前沿"],["Big rect. right bottom","右侧禁区下边"],

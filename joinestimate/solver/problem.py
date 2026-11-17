@@ -5,6 +5,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 
 from .. import utils
+from ..geometry.pitch_geometry import PENALTY_ARC_LABELS
 from .observations import loc_reproj_error
 
 
@@ -16,6 +17,15 @@ def active_parameter_columns(kwargs):
                                 ("tripod_params_init", "update_tripod_params"),
                                 ("distort_params_init", "update_distort_params"))
     ])
+
+
+def marking_layout(label):
+    """Residual block, geometry field, and rows per native paint measurement."""
+    if label in PENALTY_ARC_LABELS:
+        return "arc", "3d_circle", 2
+    if "circle" in label:
+        return "arc", "3d_circle", 1
+    return "straight", "3d_line", 1
 
 
 def residual_row_structure(kwargs):
@@ -30,9 +40,9 @@ def residual_row_structure(kwargs):
         blocks.append(("local", 4 * len(points), [first, second]))
     for index, observations in enumerate(kwargs.get("paired_lines_lst") or ()):
         for label, item in observations.items():
-            kind, geometry = ("arc", "3d_circle") if "circle" in label else ("straight", "3d_line")
+            kind, geometry, components = marking_layout(label)
             if item["2d_pts"] is not None and item[geometry] is not None:
-                blocks.append((kind, len(item["2d_pts"]), [index]))
+                blocks.append((kind, components * len(item["2d_pts"]), [index]))
     # All measurement blocks can depend on every shared parameter. The final
     # roll penalty depends only on roll; this dataset has a four-element tripod.
     if tripod.shape != (4,) or camera.shape[1] != 3:

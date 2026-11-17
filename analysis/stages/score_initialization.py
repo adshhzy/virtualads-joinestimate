@@ -11,7 +11,8 @@ import numpy as np
 from analysis.stages.initialization_study import OUT, PREVIOUS, CASES, FAMILIES
 import analysis.geometry.score_joint_dimensions as scoring
 from analysis.lines.straight_projection_errors import ProjectedSegment
-from joinestimate.solver.projected_circle import normal_pixel_distance
+from joinestimate.geometry.pitch_geometry import PENALTY_ARC_LABELS
+from joinestimate.solver.projected_circle import normal_pixel_distance, penalty_arc_pixel_residual
 
 
 def exact_line_distance(curve, point):
@@ -31,7 +32,13 @@ def line_metrics(mapper, cache):
         cam = mapper.cams[fid]
         for label, mark in marks.items():
             points = mark['2d_pts']
-            if 'circle' in label:
+            if label in PENALTY_ARC_LABELS:
+                nominal = mark['3d_circle']
+                offset = penalty_arc_pixel_residual(points, mapper.pitch.circle(nominal),
+                                                   cam['K'], cam['w2c'], cam['dist_coeffs'],
+                                                   interval=mapper.pitch.arc_angles(nominal))
+                distances = np.linalg.norm(offset, axis=1)
+            elif 'circle' in label:
                 distances = abs(normal_pixel_distance(points, mapper.pitch.circle(mark['3d_circle']),
                                  cam['K'], cam['w2c'], cam['dist_coeffs']))
             else:

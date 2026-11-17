@@ -10,10 +10,11 @@ for name in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS'):
 PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT))
 import numpy as np
-from joinestimate.solver.problem import OfflineProblem
+from joinestimate.geometry.pitch_result import NOMINAL_CIRCLES, ResultPitch
+from joinestimate.solver.problem import OfflineProblem, marking_layout
 from joinestimate.solver.shared_pitch_width import WidthGeometry, local_row_scales
 from joinestimate.solver.straight_line_residual import signed_pixel_normal
-from joinestimate.solver.projected_circle import normal_pixel_distance
+from joinestimate.solver.projected_circle import normal_pixel_distance, penalty_arc_pixel_residual
 from utils import (parse_params, project, middle_circle_points_index_list,
                    left_circle_points_index_list, right_circle_points_index_list)
 
@@ -27,17 +28,20 @@ def run(case):
     saved = np.load(folder/'analysis/solver_benchmark/problem.npy', allow_pickle=True).item()
     model = json.loads((folder/'model.json').read_text())
     problem = OfflineProblem(saved)
-    geom = WidthGeometry(problem, model['length_m'], joint_length=True)
-    geom.set_dimensions(model['width_m'], model['length_m'])
-    kw = problem.kwargs
     with np.load(folder/'refined_result.npz') as fitted:
+        pitch = ResultPitch.read(model, fitted)
         cameras = fitted['camera_params'].copy()
         tripod = fitted['tripod_params'].copy()
         polynomial = fitted['distort_params'].copy()
-    x = np.r_[cameras.ravel(), tripod, polynomial.ravel()]
+    geom = WidthGeometry(problem, pitch.length_m, joint_length=True)
+    geom.set_dimensions(pitch.width_m, pitch.length_m, pitch.penalty_arc_center_offsets_m)
+    kw = problem.kwargs
+    centers = {label:pitch.circle(circle)[0] for label, circle in NOMINAL_CIRCLES.items()}
+    x = np.r_[cameras.ravel(), tripod.ravel(), polynomial.ravel()][problem.active]
     scale = np.ones(len(problem.labels))
-    factors, _ = local_row_scales(kw['loc_matching_dict'], saved['loc_residual_weights'])
-    scale[problem.labels == 'local'] = factors
+    if 'loc_residual_weights' in saved:
+        factors, _ = local_row_scales(kw['loc_matching_dict'] or {}, saved['loc_residual_weights'])
+        scale[problem.labels == 'local'] = factors
     with (folder/'near_weights.csv').open(encoding='utf-8-sig', newline='') as f:
         for row in csv.DictReader(f):
             scale[int(row['residual_row'])] = float(row['residual_multiplier'])
@@ -63,8 +67,9 @@ def run(case):
             en=float(.5*res@res)
             entry=dict(frame_id=fid,kpidx=pid,category=cat,energy=en,weighted_residual_xy=res.tolist(),world_xyz=np.asarray(point).tolist())
             if cat!='other_ids':
-                center=np.array([(-model['length_m']/2+11 if cat=='left_curve_source_list' else
-                                  model['length_m']/2-11 if cat=='right_curve_source_list' else 0),0.,0.])
+                label = ('Circle left' if cat=='left_curve_source_list' else
+                         'Circle right' if cat=='right_curve_source_list' else 'Middle circle')
+                center = centers[label]
                 vec=np.asarray(point)-center
                 direction=np.array([-vec[1],vec[0],0.])
                 direction/=np.linalg.norm(direction)
@@ -79,7 +84,7 @@ def run(case):
                 for part in ('tangential_energy','normal_energy'):target[part]+=entry.get(part,0.)
             global_records.append(entry)
         row_start+=n
-    for (a,b),(points,_) in kw['loc_matching_dict'].items():
+    for (a,b),(points,_) in (kw['loc_matching_dict'] or {}).items():
         n=4*len(points)
         groups.append(dict(kind='local',frame_id=saved['frame_ids'][a],other_frame_id=saved['frame_ids'][b],start=row_start,stop=row_start+n,points=len(points)))
         row_start+=n
@@ -88,33 +93,40 @@ def run(case):
         cam=parse_params(kw['resolution'],cameras[i],tripod,polynomial)
         for label,item in marks.items():
             pts=item.get('2d_pts')
-            geomkey='3d_circle' if 'circle' in label else '3d_line'
+            kind,geomkey,components=marking_layout(label)
             if pts is None or item.get(geomkey) is None:
                 continue
             n=len(pts)
             if not n:
                 continue
-            native=(normal_pixel_distance(pts,item[geomkey],*cam) if 'circle' in label
-                    else signed_pixel_normal(pts,item[geomkey],*cam))
-            block=r[row_start:row_start+n]
+            if components == 2:
+                delta=penalty_arc_pixel_residual(pts,item[geomkey],*cam,interval=item['arc_angle_interval'])
+                native=np.linalg.norm(delta,axis=1)
+            elif kind == 'arc':
+                native=normal_pixel_distance(pts,item[geomkey],*cam)
+            else:
+                native=signed_pixel_normal(pts,item[geomkey],*cam)
+            stop=row_start+n*components
+            block=r[row_start:stop]
             boxes=np.asarray(RECORDS[fid].get('bboxes',[])).reshape(-1,4)
             xy=np.asarray(pts)[:,None,:]
             inside=((xy>boxes[:,:2]) & (xy<boxes[:,2:])).all(axis=2).any(axis=1)
-            entry=dict(kind='arc' if 'circle' in label else 'straight',frame_id=fid,label=label,
-                       start=row_start,stop=row_start+n,points=n,
+            covered_block=block.reshape(n,components)[inside].ravel()
+            entry=dict(kind=kind,frame_id=fid,label=label,
+                       start=row_start,stop=stop,points=n,
                        energy=float(.5*block@block),
                        native_approx_mae_px=float(np.mean(abs(native))),
-                       native_approx_signed_mean_px=float(np.mean(native)),
+                       native_approx_signed_mean_px=float(np.mean(native)) if components == 1 else None,
                        effective_residual_rms=float(np.sqrt(np.mean(block**2))),
                        inside_raw_bbox_count=int(inside.sum()),
                        inside_raw_bbox_indices=np.flatnonzero(inside).tolist(),
-                       inside_raw_bbox_energy=float(.5*block[inside]@block[inside]),
+                       inside_raw_bbox_energy=float(.5*covered_block@covered_block),
                        x_min=float(np.min(np.asarray(pts)[:,0])),x_max=float(np.max(np.asarray(pts)[:,0])),
                        y_min=float(np.min(np.asarray(pts)[:,1])),y_max=float(np.max(np.asarray(pts)[:,1])))
             lines.append(entry)
             groups.append(entry)
-            row_start+=n
-    assert row_start+1 == len(r)
+            row_start=stop
+    assert np.all(np.isin(problem.labels[row_start:], ['roll','tripod_prior']))
     focus=[]
     for fid in (8442,52104):
         involved=[g for g in groups if g['frame_id']==fid or g.get('other_frame_id')==fid]
@@ -134,6 +146,7 @@ def run(case):
                 global_source_groups=global_groups,global_by_id=global_ids,global_records=global_records,
                 line_energy=sums,focus=focus,lines=lines,
                 settings=dict(camera_shape=list(cameras.shape),tripod_shape=list(tripod.shape),polynomial_shape=list(polynomial.shape),
+                              penalty_arc_center_offsets_m=list(pitch.penalty_arc_center_offsets_m),
                               **{k:kw.get(k) for k in ('circle_residual','lower_residual','straight_residual','line_points_total_weights','local_points_total_weights','global_points_total_weights','tripod_prior','enable_circle_point_correction')}),
                 caveat='Native straight distances use the signed first-order normal approximation; energies reproduce the actual ground objective. Incident SIFT energy is counted fully at both frames, not partitioned.')
 

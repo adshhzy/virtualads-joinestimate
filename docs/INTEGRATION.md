@@ -26,8 +26,7 @@ VirtualAds 示例的 `init_key_frame_online_process.py` 与运行包放在同一
 ```python
 from virtualads.calibration.ptz_joint import calibrate_keyframes
 
-def calibrate_warmup(records, images_by_id, graphics_by_id, tripod,
-                     *, matches=None, reviewed_corners=()):
+def calibrate_warmup(records, images_by_id, graphics_by_id, tripod, *, matches=None):
     frames = []
     for record in records:
         fid = int(record["index"])
@@ -35,7 +34,7 @@ def calibrate_warmup(records, images_by_id, graphics_by_id, tripod,
                            sift_mask=graphics_by_id.get(fid)))
     return calibrate_keyframes(
         frames, tripod_init=tripod, matches=matches,
-        reviewed_corners=reviewed_corners, detection_workers=4,
+        auto_junctions=True, detection_workers=4,
     )
 ```
 
@@ -49,10 +48,12 @@ def calibrate_warmup(records, images_by_id, graphics_by_id, tripod,
 | `tripod_init` | 可选 `(4,)`，顺序为世界坐标 `[x_m, y_m, z_m, roll_deg]`。可直接传检查点的数组。省略时由各帧初始光心的均值和零 roll 起步。此项是可优化初值。 |
 | `distort_init` | 可选 `(C,P)`，一行是 k1，多一行是 k2。每行有 P 个按降幂排列的系数，变量是 `fx / H`。省略时从逐帧初值拟合 k1，最高三次，独立焦距不足四个时降低阶数。 |
 | `pitch_length_m`、`pitch_width_m` | 共享长宽初值，默认 105 m、68 m。两阶段都联合优化，搜索范围分别为 [90,120] m、[60,75] m。 |
+| `estimate_penalty_arc_center_offsets` | 布尔值，默认 `True`。二阶段同时估计全批共享的左、右罚球弧纵向圆心偏移。传 `False` 可固定两侧偏移为零，同时保留罚球弧检测、采样和残差。 |
 | `matches` | 可选匹配记录序列。传入时逐帧可以省略 `loc_feats`。省略时从原始缓存描述子运行 LightGlue。 |
 | `post_stage1_filter` | 默认 `True`。用一阶段拟合后的相机和球场评估全局点及每个 SIFT 对应，为二阶段确定残差乘数。传 `False` 可复现沿用原始权重的流程。 |
 | `post_stage1_global_px`、`post_stage1_sift_px` | 1080p 下的全局点、SIFT 软降权阈值，默认分别为 8 和 16 px。接受有限正数，按原图高度缩放。 |
 | `post_stage1_global_reject_px` | 地面直线交点进入白漆冲突检查的阈值，默认 65 px（1080p），须为不小于全局软阈值的有限数。传 `None` 仅做软降权。 |
+| `auto_junctions` | 布尔值，默认 `False`。设为 `True` 启用二阶段地面 T/L 点自动判定，仅用本批内存输入。VirtualAds 宿主示例通过 `config.joinestimate_auto_junctions = True` 启用。 |
 | `export_dir` | 可选目录路径（字符串或 `Path`），默认 `None`。指定时，二阶段拟合成功后同步写入 `<export_dir>/calibration_viz.zip`，供 `viz_compare_frames.py` 读取。 |
 | `reviewed_corners` | 默认空。每条包含 `frame`、`key_id`、`target`（标称 XYZ，米）、`paint`（原图 XY，像素）。复核接口支持地标 1、4、5、24、25、28，在该帧已有观测上替换坐标，残差乘数设为 √2。已由上游完成替换的，可直接传逐帧 `pts2d` 和 `observation_weights`。 |
 | `detection_workers` | 1、2 或 4，默认 4。1 在调用进程中处理图像。2、4 使用 spawn 工作进程，按帧通过进程间通信传 BGR 数组，收回采样点。Windows 脚本用 `if __name__ == "__main__":` 保护启动入口。多进程传图会产生内存复制。 |
@@ -121,6 +122,29 @@ weights = result.matches[0]["stage2_residual_weights"]
 
 `total` 是该类观测数量，`active_before/active_after` 是非零乘数数量，`downweighted` 包含本次降至零的点。`global.hard_rejected` 仅统计因白漆冲突排除的点。`global.candidates` 逐个列出超出硬阈值的有效候选、原始行号、地标 ID、判断依据和同名线法向距离。中位数和 P90 使用原来有权、能投影到相机前方的观测。`mass_before/mass_after` 是原、新乘数的平方和。关闭时报告为 `{"enabled": false}`。标准求解报告中的全局点与 SIFT 像素均值继续按原观测集合评估，供开关前后比较。
 
+### 预热中的自动地面 T/L 点判定
+
+在 `calibrate_keyframes(..., auto_junctions=True)` 中，一阶段仍使用宿主的全局点与 SIFT。进入二阶段前，对模板中由两条具名直线相交的地标，用一阶段的实际场长、场宽和带畸变相机预测两条线在原图中的方向，从网络观测及邻近的预测位置搜索白漆。检测读取原始帧，在人员框、字幕等遮罩外识别两侧有草地支撑的亮脊，用多个截面拟合各臂，并检查 T 点贯通方向、L 点终止方向和边界可见性。各动作按输入地标行对齐。[像素判定](../joinestimate/detection/auto_junctions.py) · [二阶段观测装配](../joinestimate/solver/junction_observations.py)
+
+| 动作 | 二阶段使用的约束 |
+|---|---|
+| `keep` | 沿用输入的二维坐标和现有权重。遮挡、证据不足或无法确认线的归属时可以出现该动作。 |
+| `intersection` | 用两条白漆中心线的交点替换二维观测，两方向均计入误差。 |
+| `normal` | 只使用具名白线的图像单位法向。若 `p` 为当前投影、`q` 为漆线锚点、`n` 为该法向，像素残差为 `n · (p − q)`。切向位置自由。 |
+| `drop` | 两条受支撑的漆线在画框内仍分离，两段不同长度的外推均确认交点在画外时，将该行残差权重置零。行号、原始观测和证据保留以便追查。 |
+
+自动动作沿用已有类别权重和阶段间异常点乘数，原有零权点继续为零。显式提供的 `reviewed_corners` 具有优先级；常规无人预热可以省略此参数。自动复核开关独立于 `post_stage1_filter`。原有直线、中圈和 SIFT 项仍由各自的检测和求解路径提供。
+
+```python
+result = calibrate_keyframes(frames, matches=matches, auto_junctions=True)
+audit = result.stage2["auto_junctions"]
+print(audit["counts"], result.timing["auto_junction_seconds"])
+for obs in audit["frames"][frame_id]:
+    print(obs["row"], obs["kid"], obs["action"], obs["line"], obs["reason"])
+```
+
+`audit["frames"]` 按原视频帧号返回 T/L 候选，含原网络坐标 `original_uv`、拟合坐标 `u/v`、法向 `nx/ny`、逐线漆心支撑像素 `support`、判定信息 `evidence`、`consensus_weight` 和 `stage2_weight`。在开启自动判定时，`cameras[frame_id]["stage2_global_xy"]` 和 `["stage2_global_normals"]` 均为与所有输入地标同序的 `(N,2)` 数组。单线点用单位法向，其他行法向为零；剔除由 `observation_weights` 的零值表示，具体原因见审计记录。`stage2["global_reprojection_px"]` 仍可与基线原输入点的二维误差比较；`stage2["global_active_residual_px"]` 对二阶段有权观测按实际约束维度统计，单线项取绝对法向距离。
+
 ### 上游提供的 SiftMatch
 
 每条记录使用 `frame_id_i`、`frame_id_j` 标识两个不同的业务帧号，`pts_cur (M,2)` 属于 i 帧，`pts_nb (M,2)` 属于 j 帧，均为原图带畸变像素。`residual_weights (M,)` 是可选非负残差乘数，默认 1；历史混合图复算时应原样传入其 1 和 0.1 权重。接口按照实际数组重算 `num_matches`，同步过滤两端坐标和权重，保留至少 10 对有效点的边。未知帧号、自环、重复无向边会抛出 `ValueError`。外部点对的描述子匹配和 RANSAC 由提供方完成。
@@ -130,16 +154,34 @@ weights = result.matches[0]["stage2_residual_weights"]
 | 字段 | 含义及后续用途 |
 |---|---|
 | `cameras[frame_id]` | 二阶段相机字典，含原始 `frame_id`、CPU float64 `K (3,3)`、`w2c (4,4)`、逐帧 `dist_coeffs (C,)`、`camera_params (3,)`。后者依次为垂直视场角、pan、tilt，全部用弧度。 |
-| `cameras[frame_id]["gbpts_3d"]` | `(N,3)`，按最终长宽计算的物理世界坐标，行序与该帧输入地标一致。 |
+| `cameras[frame_id]["gbpts_3d"]` | `(N,3)`，按最终长宽与弧心计算的物理世界坐标，行序与该帧输入地标一致，可直接使用。 |
 | `cameras[frame_id]["observation_weights"]` | `(N,)`，二阶段实际使用的全局点残差乘数，与输入 `kpidx` 同序。 |
-| `cameras[frame_id]["line_samples"]` | 实际参加第二阶段拟合的标线名 → `(P,2)` 原图像素，包括中圈。该帧无可用白漆时为空字典。 |
+| `cameras[frame_id]["line_samples"]` | 实际参加第二阶段拟合的标线名 → `(P,2)` 带畸变原图像素。中圈键为 `Middle circle`，左、右罚球弧分别为 `Circle left`、`Circle right`。方向按球场世界坐标区分。仅有可靠测点的标线才会出现。 |
 | `pitch_length_m`、`pitch_width_m` | 本批共享的物理场长、场宽，单位米。下游用它们定位边线、禁区和固定广告。 |
+| `penalty_arc_center_offsets_m`、`pitch` | 前者为 `(左, 右)` 两个偏移值，单位米，正值朝中场。后者为含长宽及偏移的 `ResultPitch` 对象，用于后续帧的地标坐标、有限弧和场线投影。 |
 | `tripod_params`、`distort_params` | 共享机位及 roll 的 `(4,)` 数组、共享畸变多项式 `(C,P)`。逐帧 k 值满足 `np.polyval(distort_params[c], K[0,0] / H)`。 |
 | `matches` | 通过遮罩的帧对与两端坐标。逐点 `residual_weights` 保留一阶段原始乘数，`stage2_residual_weights` 给出二阶段实际乘数。可原样作为下一次调用的 `matches`，标定器从原始乘数重新计算，避免重复降权。 |
 | `stage1`、`stage2` | 求解报告。含 `nfev`、`njev`、`block_costs`、`observations`、`global_reprojection_px`（全局点平均欧氏像素误差）、`sift_bidirectional_px`（共享光心下双向对应点的平均欧氏像素误差）。`block_costs` 是加权代价。 |
 | `timing` | 秒。包括 `matching_seconds`（含图的最终过滤与组装）、`stage1_solve_seconds`、`post_stage1_filter_seconds`（关闭时为零）、`detection_wall_seconds`、`stage2_solve_seconds` 和整个调用的 `total_wall_seconds`。总时间另含输入整理、初始化和结果组装。 |
 
 调用同步返回完整批次。输入形状、遮罩尺寸、帧号关系无效，或数据缺少约束共享长宽的观测时会抛出异常；求解未收敛时抛出 `RuntimeError`。宿主在成功返回后整体替换该机位的标定结果。调用过程中保持解码缓冲区稳定，返回后可以释放本批原图和 SIFT 描述子。
+
+### 左右罚球弧
+
+常规两阶段调用默认检测两侧大禁区前沿外的白漆弧段，可与 `auto_junctions` 独立使用。一阶段使用同心模板定位搜索区域，人员框及业务提供的 `sift_mask` 屏蔽遮挡。二阶段以零偏移开始，只在有该侧有效罚球弧漆心的情况下估计对应参数，搜索范围为 [−1, +1] m。无观测的一侧保持零。两侧的启用情况及漆心数可从 `stage2["penalty_arc_center_offsets_active"]` 和 `stage2["penalty_arc_sample_counts"]` 读取。
+
+点球点距本侧球门线 11 m，禁区前沿距球门线 16.5 m，半径固定为 9.15 m。画弧圆心距球门线为 `11 + offset` 米。在每次迭代中，弧与前沿的交点、弧上切点、弧顶和有限弧投影均随相机与场地几何更新。残差使用原图实测像素至带畸变有限弧的距离。
+
+默认罚球弧像素残差乘以 0.5，再使用现有白线总权重。同样的像素偏差在二次代价中的贡献为中圈单点的四分之一。该设置用于控制罚球弧与相邻禁区前沿之间的拟合权衡。采样点存储为实测像素，导出坐标不乘权重。
+
+```python
+marks = result.cameras[frame_id]["line_samples"]
+for name in ("Circle left", "Circle right"):
+    if name in marks:
+        print(name, len(marks[name]), marks[name][0])  # 第一个实测原图像素 (x, y)
+```
+
+通过 `export_dir` 导出的观测包以及 `visualization_dir` 生成的完整图库都会包含这些测点。图库以青色菱形标出弧线采样，并按标线名分别列出数量。[物理场线](../joinestimate/geometry/pitch_result.py) · [弧线像素残差](../joinestimate/solver/projected_circle.py)
 
 ## 导出一次联合估计的可视化数据
 
@@ -193,7 +235,21 @@ def render_calibrated_keyframe(result, renderer, packet, frame_bgr, imgs_raw):
 
 广告上的白线保留使用白线分割模块的 `process_projected` 生成保护 alpha。使用相同相机把端点投到去畸变画面，再将 alpha 映射回原图，随前景遮罩参加渲染。`line_samples` 用于标定残差和复核。若直接调用 OpenCV 的 `projectPoints`，可将返回的一项或两项径向系数补零至五项；传给 `render_img` 的是该帧原有的 `dist_coeffs`。
 
-返回的相机覆盖本批 ID。对后续视频帧，宿主提供该帧的 `[fovy,pan,tilt]`，从 `virtualads.calibration.ptz_joint.utils` 导入 `parse_params`，调用 `parse_params((H,W), ptz_rad, result.tripod_params, result.distort_params)` 生成其 `K,w2c,dist_coeffs`。用 `global_world(nominal_pts3d, kpidx, result.pitch_width_m, result.pitch_length_m)` 可将后续帧的标称全局关键点转换到估计出的实际场地。离散关键帧单独回放时，每帧前调用 `renderer.reset_history()`；连续视频沿用该路的相机历史。
+返回的相机覆盖本批 ID。对后续视频帧，宿主提供该帧的 `[fovy,pan,tilt]`，从 `virtualads.calibration.ptz_joint.utils` 导入 `parse_params`，调用 `parse_params((H,W), ptz_rad, result.tripod_params, result.distort_params)` 生成其 `K,w2c,dist_coeffs`。离散关键帧单独回放时，每帧前调用 `renderer.reset_history()`。连续视频沿用该路的相机历史。
+
+在线估计持有一次预热得到的 `pitch`，每帧从原始标称世界坐标变换一次。预热返回的 `gbpts_3d` 已经变换。点球点 ID 44/56 仅随本侧球门线更新，ID 30/33、32/35 的弧端点，36/40、39/43 的切点以及 46/54 的弧顶同时应用圆心偏移。
+
+```python
+pitch = result.pitch
+online_pts3d = pitch.anchors(nominal_pts3d, kpidx)
+# 等价的函数接口
+online_pts3d = global_world(nominal_pts3d, kpidx, result.pitch_width_m, result.pitch_length_m,
+                           penalty_arc_center_offsets_m=result.penalty_arc_center_offsets_m)
+```
+
+若在线步骤基于原图反投影把特定点吸附到圆弧，可向运行包 `utils.update_pts3d_for_curve_points(..., pitch=pitch)` 传同一个几何对象。该函数会原地更新传入的三维点。场线生成使用 `physical_wireframe(pitch)`。
+
+可将 `pitch.as_model()` 的 JSON 字典传给实时进程，或随检查点保存，再用 `ResultPitch.read(model)` 恢复。宿主示例每次完成新的联合估计时，在机位检查点旁写入同名 `.pitch.json`，如 `tripod_params_checkpoint2.pitch.json`。旧版场地记录未保存弧偏移时按两侧零偏移重放。示例配置 `estimate_penalty_arc_center_offsets=False` 可关闭估计。
 
 同进程 GPU 联调使用 Python 3.12、NumPy 2.2.6、SciPy 1.18.1、OpenCV 5.0.0、PyTorch 2.9.1+cu128 和 triton-windows 3.5.1.post24。渲染器单独部署的锁文件固定 NumPy 2.5.2，复现本页逐元素基准时请在联合环境选用 2.2.6。此次固定版位使用 `RenderOptions(frame_layout="HWC", ad_layout="HWC", warp_align_corners=True, distortion_align_corners=True)`。
 

@@ -8,8 +8,9 @@ from scipy.optimize._numdiff import approx_derivative
 from scipy.sparse import hstack
 
 from joinestimate.solver.problem import OfflineProblem
+from joinestimate.solver.partial_numeric_jacobian import PartialNumericJacobian
 from joinestimate.solver.corner_constraints import make_tripod_prior
-from joinestimate.geometry.pitch_geometry import LENGTH_BOUNDS
+from joinestimate.geometry.pitch_geometry import LENGTH_BOUNDS, global_world
 from joinestimate.solver.shared_pitch_width import WidthGeometry, fit, write_fit
 from utils import keypoint_world_coords_2D, parse_params, project
 
@@ -60,6 +61,74 @@ def synthetic(width=64.5, length=111.):
 
 
 class JointLengthTests(unittest.TestCase):
+    def test_joint_arc_offsets_move_only_observed_sides_and_replay_final_world(self):
+        width, length = 64.5, 111.
+        offsets = (.36, -.21)
+        saved, _ = synthetic(width, length)
+        kw = saved["estimate_kwargs"]
+        gb = kw["gb_matching_dict"]
+        for i, marks in enumerate(kw["paired_lines_lst"]):
+            cam = parse_params(kw["resolution"], kw["camera_params_init"][i],
+                               kw["tripod_params_init"], kw["distort_params_init"])
+            added = np.array([30, 33, 36, 40, 46, 32, 35, 39, 43, 54])
+            nominal = np.column_stack((np.asarray(keypoint_world_coords_2D)[added], np.zeros(len(added))))
+            gb["kpidx"][i] = np.r_[gb["kpidx"][i], added]
+            gb["pts3d"][i] = np.vstack((gb["pts3d"][i], nominal))
+            gb["pts2d"][i] = np.vstack((gb["pts2d"][i], project(global_world(nominal, added, width, length, offsets), *cam)))
+            for side, name in enumerate(("left", "right")):
+                sign = (-1, 1)[side]
+                arc = marks.pop(f"{name.title()} circle")
+                # Include the actual paint endpoints, whose angular limits change with offset.
+                theta = np.linspace(-1, 1, 7) * np.arccos((5.5-offsets[side])/9.15)
+                pts = np.column_stack((sign*(length/2-11-offsets[side]-9.15*np.cos(theta)),
+                                       9.15*np.sin(theta), np.zeros_like(theta)))
+                arc["2d_pts"] = project(pts, *cam)
+                marks[f"Circle {name}"] = arc
+        # Check that sparse grouping retains every nonzero derivative, including
+        # landmark rows and the changing angular limit at the physical endpoints.
+        problem = OfflineProblem(saved)
+        geometry = WidthGeometry(problem, length, joint_length=True)
+        pattern = hstack((problem.pattern, geometry.width_rows[:, None], geometry.length_rows[:, None],
+                          geometry.arc_offset_rows), format="csr")
+        vector = np.r_[problem.x0, width-.2, length+.3, .27, -.14]
+        low, high = np.full_like(vector, -np.inf), np.full_like(vector, np.inf)
+
+        def unpack(z):
+            geometry.set_dimensions(z[-4], z[-3], z[-2:])
+            return z[:-4]
+
+        partial = PartialNumericJacobian(problem, pattern, np.ones(pattern.shape[0]), (low, high), unpack)
+        dense = approx_derivative(partial.objective, vector, method="2-point")
+        sparse = partial(vector).toarray()
+        np.testing.assert_allclose(sparse[:, -2:], dense[:, -2:], atol=1.e-6, rtol=1.e-7)
+        for side in (0, 1):
+            np.testing.assert_array_equal(dense[~geometry.arc_offset_rows[:,side], side-2], 0.)
+        for partial in (False, True):
+            fitted, report, rows = fit(saved, mode="joint", width_m=width, length_mode="joint",
+                                       length_m=length, partial_jacobian=partial)
+            self.assertEqual(report["penalty_arc_center_offsets_active"], [True, True])
+            np.testing.assert_allclose(report["penalty_arc_center_offsets_m"], offsets, atol=1e-5, rtol=0)
+            self.assertAlmostEqual(report["width_m"], width, delta=1e-4)
+            self.assertAlmostEqual(report["length_m"], length, delta=1e-4)
+            with TemporaryDirectory() as folder:
+                write_fit(folder, saved, fitted, report, rows)
+                with np.load(Path(folder)/"refined_result.npz") as result:
+                    np.testing.assert_equal(result["penalty_arc_center_offsets_m"], report["penalty_arc_center_offsets_m"])
+                    physical = global_world(np.concatenate(gb["pts3d"]), np.concatenate(gb["kpidx"]),
+                                            report["width_m"], report["length_m"], report["penalty_arc_center_offsets_m"])
+                    np.testing.assert_equal(result["gb_world_xyz"], physical)
+        _, fixed, _ = fit(saved, mode="fixed", width_m=width, length_m=length,
+                          estimate_penalty_arc_center_offsets=False, partial_jacobian=True)
+        self.assertEqual(fixed["penalty_arc_center_offsets_m"], [0., 0.])
+        self.assertEqual(fixed["penalty_arc_center_offsets_active"], [False, False])
+        for marks in kw["paired_lines_lst"]:
+            del marks["Circle right"]
+        _, one, _ = fit(saved, mode="fixed", width_m=width, length_m=length, partial_jacobian=True)
+        self.assertEqual(one["penalty_arc_center_offsets_active"], [True, False])
+        self.assertEqual(one["penalty_arc_center_offsets_m"][1], 0.)
+        self.assertGreater(one["penalty_arc_center_offsets_m"][0], 0.2)
+        self.assertEqual(one["parameter_count"], fixed["parameter_count"] + 1)
+
     def test_production_sparse_columns_and_trial_order(self):
         saved, _ = synthetic()
         kw = saved["estimate_kwargs"]

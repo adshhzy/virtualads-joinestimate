@@ -87,8 +87,9 @@ def run(out, case):
         current = detector(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB), *camera, raw.get('bboxes'))
         for label, item in current.items():
             # The solver always transforms canonical geometry. The detector alone uses trial geometry.
-            item['3d_line'] = copy.deepcopy(nominal_lines[label])
-            if 'circle' in label:
+            if label in nominal_lines:
+                item['3d_line'] = copy.deepcopy(nominal_lines[label])
+            if label in nominal_circles:
                 item['3d_circle'] = copy.deepcopy(nominal_circles[label])
         marks.append(current)
         audit.append(dict(frame_id=fid, detect_seconds=perf_counter()-frame_start,

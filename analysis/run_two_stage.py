@@ -30,7 +30,7 @@ from utils import parse_params
 OUT=DATA/'joint_refine_result_two_stage'
 
 
-def prepare(out, *, partial_jacobian=False, post_stage1_filter=True):
+def prepare(out, *, partial_jacobian=False, post_stage1_filter=True, estimate_penalty_arc_center_offsets=True):
     for path in (SOURCE/CACHE_PATH, SOURCE/'model.json'):
         if not path.is_file():
             raise FileNotFoundError(path)
@@ -42,6 +42,7 @@ def prepare(out, *, partial_jacobian=False, post_stage1_filter=True):
     out.mkdir(parents=True)
     hashes = freeze_sources(PROJECT, out / 'run_record', TWO_STAGE_SOURCES)
     plan=dict(cases=ALL_CASES,source=str(SOURCE.resolve()),data_root=str(DATA.resolve()),
+              estimate_penalty_arc_center_offsets=estimate_penalty_arc_center_offsets,
               partial_jacobian=partial_jacobian,post_stage1_filter=post_stage1_filter,
               point_thresholds_1080p=dict(global_threshold_px=GLOBAL_THRESHOLD_1080P,
                                          global_reject_px=GLOBAL_REJECT_1080P, sift_threshold_px=SIFT_THRESHOLD_1080P),
@@ -72,10 +73,12 @@ def solve(folder,saved,case,stage,plan,extra=None):
     folder.mkdir(parents=True,exist_ok=False)
     (folder/CACHE_PATH).parent.mkdir(parents=True)
     saved['solver_sources_sha256']=plan['source_hashes']
-    np.save(folder/CACHE_PATH,saved)
     options = saved['pitch_width_options'].copy()
+    options['estimate_penalty_arc_center_offsets'] = stage == 'stage2' and plan.get('estimate_penalty_arc_center_offsets', False)
     if plan.get('partial_jacobian', False):
         options['partial_jacobian'] = True
+    saved['pitch_width_options'] = options
+    np.save(folder/CACHE_PATH,saved)
     fitted,report,rows=fit(saved,**options)
     old=json.loads((SOURCE/'model.json').read_text(encoding='utf-8'))
     kw=saved['estimate_kwargs']
@@ -117,12 +120,14 @@ def run(out,case,*,detection_workers=None,detector_cpus=None):
     detect_start=perf_counter()
     raw_frames = load_warmup_data(DATA/'warmup_frames_dir')
     boxes={int(r['index']):r.get('bboxes', r.get('bbox')) for r in raw_frames}
+    mask_dir = resolve_mask_dir(DATA/'warmup_frames_dir', saved.get("sift_mask_dir"))
+    masks = frame_occlusions(raw_frames, mask_dir)
     jobs=[]
     for i,fid in enumerate(saved['frame_ids']):
         parsed=parse_params(kw['resolution'],cameras[i],tripod,polynomial)
         for a,b in zip(parsed,(Ks[i],poses[i],distort[i]),strict=True):
             np.testing.assert_allclose(a,b,rtol=1.e-12,atol=1.e-10)
-        jobs.append((int(fid),*parsed,boxes[fid]))
+        jobs.append((int(fid),*parsed,boxes[fid],masks[fid]))
     marks=[]
     audit=[]
     worker_info={}
@@ -144,11 +149,8 @@ def run(out,case,*,detection_workers=None,detector_cpus=None):
         # Plans predating paint-based rejection reproduce their original soft-only policy.
         thresholds = plan.get("point_thresholds_1080p", dict(global_threshold_px=25., sift_threshold_px=12.,
                                                              global_reject_px=None))
-        masks = None
         reviewed = ()
         if thresholds["global_reject_px"] is not None:
-            mask_dir = resolve_mask_dir(DATA/'warmup_frames_dir', saved.get("sift_mask_dir"))
-            masks = frame_occlusions(raw_frames, mask_dir)
             corners = saved.get("corner_readings") or {}
             reviewed = corners.get("reviewed", ())
             if corners.get("count") and "reviewed" not in corners:
@@ -190,6 +192,7 @@ if __name__=='__main__':
     parser.add_argument('--prepared-source',type=Path,help='prepare: directory containing model.json and the solver input cache')
     parser.add_argument('--partial-jacobian',action='store_true',help='prepare: enable grouped partial numerical differences')
     parser.add_argument('--no-post-stage1-filter',action='store_true',help='prepare: retain original point weights for stage two')
+    parser.add_argument('--no-penalty-arc-center-offsets',action='store_true',help='prepare: keep penalty arcs centred on the penalty spots')
     parser.add_argument('--detection-workers',type=int,choices=(1,2,4),help='Number of paint detection workers (default 4).')
     parser.add_argument('--detector-cpus',type=int,nargs='+',help='Optional logical CPU per paint worker, e.g. 2 4 6 8.')
     args=parser.parse_args()
@@ -198,9 +201,10 @@ if __name__=='__main__':
             DATA=args.data_root.resolve()
         if args.prepared_source is not None:
             SOURCE=args.prepared_source.resolve()
-        prepare(args.out, partial_jacobian=args.partial_jacobian, post_stage1_filter=not args.no_post_stage1_filter)
+        prepare(args.out, partial_jacobian=args.partial_jacobian, post_stage1_filter=not args.no_post_stage1_filter,
+                estimate_penalty_arc_center_offsets=not args.no_penalty_arc_center_offsets)
     else:
-        if args.data_root is not None or args.prepared_source is not None or args.partial_jacobian or args.no_post_stage1_filter:
+        if args.data_root is not None or args.prepared_source is not None or args.partial_jacobian or args.no_post_stage1_filter or args.no_penalty_arc_center_offsets:
             parser.error('Set data paths, Jacobian mode and filtering during prepare.')
         plan=json.loads((args.out/'plan.json').read_text(encoding='utf-8'))
         DATA=Path(plan.get('data_root',DATA))

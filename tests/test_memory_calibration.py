@@ -41,6 +41,74 @@ def make_inputs():
 
 
 class InMemoryCalibrationTests(unittest.TestCase):
+    def test_online_curve_point_correction_uses_fitted_centers_and_limits(self):
+        from joinestimate import PITCH_GEOMETRY_VERSION, ResultPitch
+        from joinestimate.geometry.pitch_result import NOMINAL_CIRCLES
+        from utils import update_pts3d_for_curve_points
+
+        pitch = ResultPitch(66., 103., PITCH_GEOMETRY_VERSION, penalty_arc_center_offsets_m=(.31, -.22))
+        frame = make_inputs()[0][0]
+        cam = frame["K"], frame["w2c"], frame["dist_coeffs"]
+        for name, landmark_id, spot_id in (("Circle left", 46, 44), ("Circle right", 54, 56)):
+            nominal = NOMINAL_CIRCLES[name]
+            center, radius = pitch.circle(nominal)
+            lo, hi = pitch.arc_angles(nominal)
+            # An image point just past the painted arc must snap to the actual box-front endpoint.
+            world = center + radius * np.array([np.cos(hi+.12), np.sin(hi+.12), 0.])
+            pixels = np.repeat(project(world[None, :], *cam), 2, axis=0)
+            anchor = pitch.anchors(np.array([nominal[0], nominal[0]]), [spot_id, spot_id])
+            fitted = update_pts3d_for_curve_points(anchor.copy(), pixels, [landmark_id, spot_id], *cam, pitch=pitch)
+            np.testing.assert_allclose(fitted[0], center + radius*np.array([np.cos(hi), np.sin(hi), 0.]), atol=1.e-6)
+            np.testing.assert_array_equal(fitted[1], anchor[1])
+
+    def test_stage2_automatic_junctions_keep_rows_and_use_only_the_normal(self):
+        frames, tripod, match = make_inputs()
+        original = [f["gbpts_2d"].copy() for f in frames]
+        options = dict(matches=[match], tripod_init=tripod, distort_init=[[0.]], detection_workers=1,
+                       post_stage1_filter=False)
+        reviewed = dict(frame=91000, key_id=1, target=frames[0]["gbpts_3d"][1],
+                        paint=original[0][1]+[.2, .2])
+        shift = [0.]
+
+        def decide(rgb, blocked, ids, observed, world, camera):
+            self.assertTrue(blocked.any())
+            entries = []
+            for row, action in ((1, "drop"), (3, "normal"), (4, "intersection"), (5, "keep")):
+                u, v = observed[row] + [.3, .2]
+                entries.append(dict(row=row, kid=int(ids[row]), action=action, line="", support={},
+                                    evidence={}, reason="test", nx=0., ny=1.,
+                                    u=u + (shift[0] if action == "normal" else 0.), v=v))
+            return entries
+
+        with patch("joinestimate.solver.junction_observations.detect_junctions", side_effect=decide), TemporaryDirectory() as d:
+            legacy = calibrate_keyframes(frames, **options)
+            self.assertNotIn("auto_junctions", legacy.stage2)
+            result = calibrate_keyframes(frames, auto_junctions=True, reviewed_corners=[reviewed],
+                                         export_dir=d, visualization_dir=Path(d)/"view", **options)
+            shift[0] = 50.
+            other = calibrate_keyframes(frames, auto_junctions=True, reviewed_corners=[reviewed], **options)
+            with ZipFile(Path(d)/"calibration_viz.zip") as archive:
+                metadata = json.loads(archive.read("observations.json"))
+            rendered = json.loads((Path(d)/"view"/"frames.json").read_text(encoding="utf8"))
+        self.assertEqual(result.stage2["auto_junctions"]["counts"], dict(drop=1, intersection=2, normal=2, keep=3))
+        decision = result.stage2["auto_junctions"]["frames"][91000][0]
+        self.assertEqual((decision["action"], decision["reason"]), ("keep", "reviewed_corner"))
+        self.assertEqual(result.cameras[71]["observation_weights"][1], 0.)
+        np.testing.assert_array_equal(result.cameras[91000]["stage2_global_xy"][1], reviewed["paint"])
+        for fid, current, src, snapshot in zip(result.cameras, frames, original, metadata["frames"], strict=True):
+            np.testing.assert_array_equal(current["gbpts_2d"], src)
+            np.testing.assert_allclose(result.cameras[fid]["K"], other.cameras[fid]["K"], atol=1.e-8, rtol=0)
+            cam = result.cameras[fid]
+            np.testing.assert_array_equal(snapshot["global"]["image_normals"], cam["stage2_global_normals"])
+            np.testing.assert_array_equal(snapshot["auto_junctions"], result.stage2["auto_junctions"]["frames"][fid])
+            np.testing.assert_array_equal(snapshot["initial_global_xy"][3], src[3])
+            np.testing.assert_array_equal(cam["stage2_global_normals"][3], [0., 1.])
+            delta = project(cam["gbpts_3d"], cam["K"], cam["w2c"], cam["dist_coeffs"]) - cam["stage2_global_xy"]
+            errors = np.linalg.norm(delta, axis=1)
+            errors[3] = abs(delta[3,1])
+            row = next(r for r in rendered["frames"] if r["frame_id"]==fid)
+            self.assertAlmostEqual(row["after_px"], errors[cam["observation_weights"]>0].mean(), places=9)
+
     @unittest.skipUnless(find_spec("lightglue"), "cached SIFT matching uses the optional LightGlue package")
     def test_standalone_matches_both_branches_and_feeds_calibration(self):
         import torch
@@ -220,6 +288,15 @@ class InMemoryCalibrationTests(unittest.TestCase):
         xyz = np.array([[0., -5., 0.], [0., 0., 0.], [0., 5., 0.]])
         pixels = project(xyz, frames[0]["K"], frames[0]["w2c"], frames[0]["dist_coeffs"])
         marks = {"Middle line": {"2d_pts": pixels, "3d_line": line}}
+        from joinestimate import PITCH_GEOMETRY_VERSION, ResultPitch
+        from joinestimate.geometry.pitch_result import NOMINAL_CIRCLES
+        truth = ResultPitch(68., 105., PITCH_GEOMETRY_VERSION, penalty_arc_center_offsets_m=(.32, -.19))
+        for name in ("Circle left", "Circle right"):
+            center, radius = truth.circle(NOMINAL_CIRCLES[name])
+            phases = np.linspace(*truth.arc_angles(NOMINAL_CIRCLES[name]), 5)[1:-1]
+            world = center + radius * np.column_stack((np.cos(phases), np.sin(phases), np.zeros(len(phases))))
+            measured = project(world, frames[0]["K"], frames[0]["w2c"], frames[0]["dist_coeffs"])
+            marks[name] = {"2d_pts": measured, "3d_circle": NOMINAL_CIRCLES[name]}
         with TemporaryDirectory() as directory:
             folder = Path(directory) / "capture"
             with patch("calibration_api.measure_frames", return_value=[(marks, {}, {}), ({}, {}, {})]):
@@ -229,11 +306,18 @@ class InMemoryCalibrationTests(unittest.TestCase):
             archive_path = folder / "calibration_viz.zip"
             with ZipFile(archive_path) as capture:
                 obs = json.loads(capture.read("observations.json"))
+                self.assertEqual(ResultPitch.read(obs["final_model"]), result.pitch)
+                self.assertEqual(ResultPitch.read(obs["initial_model"]).penalty_arc_center_offsets_m, (0., 0.))
+                self.assertEqual(result.stage2["penalty_arc_center_offsets_active"], [True, True])
+                self.assertGreater(max(abs(x) for x in result.penalty_arc_center_offsets_m), .05)
                 stored, other = obs["frames"]
                 self.assertEqual([stored["frame_id"], other["frame_id"]], [91000, 71])
                 np.testing.assert_array_equal(stored["global"]["pts2d"][i], corner["paint"])
                 self.assertAlmostEqual(stored["global"]["observation_weights"][i], np.sqrt(2.))
                 np.testing.assert_array_equal(stored["marks"]["Middle line"]["2d_pts"], pixels)
+                for name in ("Circle left", "Circle right"):
+                    np.testing.assert_array_equal(stored["marks"][name]["2d_pts"], marks[name]["2d_pts"])
+                    np.testing.assert_array_equal(result.cameras[91000]["line_samples"][name], marks[name]["2d_pts"])
                 np.testing.assert_array_equal(stored["gbpts_3d"], result.cameras[91000]["gbpts_3d"])
                 saved_match, = obs["matches"]
                 for key in ("frame_id_i", "frame_id_j", "pts_cur", "pts_nb", "residual_weights"):
@@ -258,16 +342,21 @@ class InMemoryCalibrationTests(unittest.TestCase):
             self.assertEqual([row["frame_id"] for row in rows], [71, 91000])
             self.assertEqual(rows[0]["global_count"], 0)
             self.assertIsNone(rows[0]["after_px"])
-            self.assertEqual(rows[1]["markings"], {"Middle line": 3})
+            self.assertEqual(rows[1]["markings"], {"Middle line": 3, "Circle left": 3, "Circle right": 3})
+            self.assertEqual(rows[1]["arc"], 6)
+            np.testing.assert_array_equal(rows[1]["penalty_arc_center_offsets_m"], result.penalty_arc_center_offsets_m)
+            self.assertEqual(rows[1]["straight"], 3)
             self.assertEqual(rows[1]["sift_observations"], 12)
             self.assertTrue((gallery / "sift_pairs.html").is_file())
             for row in rows:
                 self.assertTrue((gallery / row["distorted"]).is_file())
                 self.assertTrue((gallery / row["undistorted"]).is_file())
             with (gallery / "line_observations.csv").open(encoding="utf-8-sig", newline="") as stream:
+                records = list(csv.DictReader(stream))
+            for name, mark in marks.items():
                 observed = [[float(row["x_distorted_px"]), float(row["y_distorted_px"])]
-                            for row in csv.DictReader(stream)]
-            np.testing.assert_array_equal(observed, pixels)
+                            for row in records if row["marking"] == name]
+                np.testing.assert_array_equal(observed, mark["2d_pts"])
 
     def test_direct_visualization_with_and_without_retained_export(self):
         frames, tripod, match = make_inputs()

@@ -10,6 +10,7 @@
 | 共享长宽、角点和直线/圆弧残差、局部求导 | [solver](joinestimate/solver/)，从 `shared_pitch_width.fit` 和 `problem.OfflineProblem` 跟踪 |
 | 两阶段之间的全局点与 SIFT 权重、同名白线交点核查 | [stage1_consensus.py](joinestimate/solver/stage1_consensus.py)、[专项测试](tests/test_stage1_consensus.py)。使用一阶段结果、本次检测的白漆、原图遮罩和复核 ID。调整默认阈值时，核对留出白漆、跨帧传递和互补抽样，并同步接入文档与部署包。 |
 | 白线检测、遮挡、漆心采样和并行执行 | [soccer_lsd.py](joinestimate/soccer_lsd.py)、[detection](joinestimate/detection/) |
+| 二阶段 T/L 地标的自动保留、二维替换、单线法向和画外剔除 | [图像证据](joinestimate/detection/auto_junctions.py)、[逐帧安装和审计](joinestimate/solver/junction_observations.py)。判定只依赖宿主内存输入和一阶段几何。更改规则时用原始图像和独立留出测点复核，并在全局残差、局部雅可比、观测导出三处核对法向语义。 |
 | 按帧号组装 SIFT 观测和权重、从初始相机求 PTZ | [运行包共享观测函数](joinestimate/solver/observations.py)，供内存接口与离线工具共用 |
 | 文件输入、快照和缓存 | [joint_refine_estimate.py](joinestimate/joint_refine_estimate.py)、[快照源码清单](joinestimate/sources.py)、[缓存](joinestimate/solver/calibration_cache.py) |
 | 逐帧复核与性能实验 | [viz_compare_frames.py](viz_compare_frames.py)、[专题索引](analysis/README.md) |

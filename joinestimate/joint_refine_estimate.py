@@ -100,6 +100,8 @@ def main():
                         help='将所有帧的光心和 roll 固定在输入的三脚架参数')
     parser.add_argument('--update_distort', action='store_true', default=False, help='是否优化畸变参数(默认False)')
     parser.add_argument('--max_nfev', type=int, default=30000, help='least_squares 最大迭代次数')
+    parser.add_argument('--no-penalty-arc-center-offsets', dest='estimate_penalty_arc_center_offsets',
+                        action='store_false', help='固定罚球弧圆心在点球点；默认对采到白漆的两侧分别估计')
     parser.add_argument('--poly_deg', type=int, default=3, help='畸变曲线的多项式拟合阶数(k 随 focal 的曲线), 默认3次')
     parser.add_argument('--enable_k2', action='store_true', default=False, help='开启 k2 畸变曲线(初始参数为2xN), 默认关闭(仅优化 k1)')
     parser.add_argument('--axis_offset_init', type=float, default=0.0, help='【已屏蔽】光心偏移不再作为优化变量, 该参数保留仅作占位')
@@ -261,7 +263,6 @@ def main():
     mask_dir = resolve_mask_dir(args.data_dir, args.sift_mask_dir)
     masks = frame_occlusions(data_list, mask_dir)
     loc_matching_dict, loc_weights = load_sift_graph(args.match_result, frame_ids, masks, args.min_matches)
-    del masks
     width_requested = width_requested or loc_weights is not None
 
     # ---- paired_line_dict: SoccerLSD 画面白线检测(参考 init_key_frame_process_distortion.get_keyframes2) ----
@@ -282,20 +283,23 @@ def main():
                 n_det_lines.append(0)
                 continue
             frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-            bboxes = data.get('bboxes')
+            bboxes = data.get('bboxes', data.get('bbox'))
             bboxes = None if bboxes is None else np.asarray(bboxes, dtype=np.float64).reshape(-1, 4)
             paired = soccer_line_detector(frame_rgb, np.asarray(data['K']), np.asarray(data['w2c']),
-                                          np.asarray(data['dist_coeffs']), bboxes)
+                                          np.asarray(data['dist_coeffs']), bboxes,
+                                          arc_exclusion_mask=masks[frame_ids[i]])
             paired_lines_lst.append(paired)
             valid_lines = {name: len(v['2d_pts']) for name, v in paired.items()
                            if v.get('2d_pts') is not None and len(v['2d_pts']) > 0
-                           and v.get('3d_circle' if 'circle' in name else '3d_line') is not None}
+                           and v.get('3d_circle' if 'circle' in name.lower() else '3d_line') is not None}
             n_det_lines.append(len(valid_lines))
             line_point_counts.update(valid_lines)
         n_has = sum(1 for n in n_det_lines if n > 0)
         logger.info(f"[joint_refine] soccer line detect: mean lines/frame = {np.mean(n_det_lines):.2f}, "
                     f"frames with lines = {n_has}/{len(data_list)}, "
                     f"line 2d pts total = {sum(line_point_counts.values())}, by marking = {dict(line_point_counts)}")
+
+    del masks
 
     # ---- 修正前误差 ----
     err_before = compute_reprojection_error(K0_list, w2c0_list, dist_coeffs0_list, gb_pts3d_list, gb_pts2d_list)
@@ -328,6 +332,9 @@ def main():
         estimate_kwargs["tripod_prior"] = tripod_prior
     width_report = None
     width_extra = None
+    if args.estimate_penalty_arc_center_offsets and args.line_weight > 0 and any(
+            line_point_counts[name] for name in ('Circle left', 'Circle right')):
+        width_requested = True
     if width_requested:
         from .sources import file_digest, freeze_solver_package
         from .solver.shared_pitch_width import fit, frozen_near_rows, write_fit
@@ -337,7 +344,8 @@ def main():
         width_options = dict(mode=args.pitch_width_mode or "fixed",
                              width_m=68. if args.pitch_width_m is None else args.pitch_width_m,
                              length_mode=args.pitch_length_mode or "fixed", length_m=length_m,
-                             near_weight=args.near_weight, max_nfev=args.max_nfev)
+                             near_weight=args.near_weight, max_nfev=args.max_nfev,
+                             estimate_penalty_arc_center_offsets=args.estimate_penalty_arc_center_offsets)
         snapshot = Path(args.out_dir) / "run_record/fitted_source"
         hashes = freeze_solver_package(snapshot)
         width_extra = dict(pitch_width_options=width_options, pitch_geometry_version=PITCH_GEOMETRY_VERSION,
@@ -419,8 +427,8 @@ def main():
             'lower_sampling': args.lower_sampling,
             'lower_residual': args.lower_residual,
             'frames_with_observations': n_has,
-            'straight_points': sum(n for name, n in line_point_counts.items() if 'circle' not in name),
-            'arc_points': sum(n for name, n in line_point_counts.items() if 'circle' in name),
+            'straight_points': sum(n for name, n in line_point_counts.items() if 'circle' not in name.lower()),
+            'arc_points': sum(n for name, n in line_point_counts.items() if 'circle' in name.lower()),
             'points_by_marking': dict(line_point_counts),
         },
         'tripod_params': final_tripod_params.tolist(),
@@ -430,6 +438,7 @@ def main():
     if width_requested:
         summary.update(pitch_width_m=width_report["width_m"], pitch_width_mode=width_options["mode"],
                        pitch_length_m=width_report["length_m"], pitch_length_mode=width_options["length_mode"],
+                       penalty_arc_center_offsets_m=width_report["penalty_arc_center_offsets_m"],
                        pitch_geometry_version=PITCH_GEOMETRY_VERSION,
                        before_geometry_width_m=68., before_geometry_length_m=NOMINAL_LENGTH_M, near_weight=args.near_weight)
     if tripod_prior is not None:

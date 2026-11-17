@@ -71,9 +71,9 @@ class _FrameDetector:
 
     def measure(self, job):
         if self.image_dir is None:
-            fid, K, pose, distortion, boxes, image = job
+            fid, K, pose, distortion, boxes, image, *arc_masks = job
         else:
-            fid, K, pose, distortion, boxes = job
+            fid, K, pose, distortion, boxes, *arc_masks = job
             path = self.image_dir / f"{fid:05d}.png"
             image = cv2.imread(str(path))
             if image is None:
@@ -81,10 +81,14 @@ class _FrameDetector:
             np.random.seed(int(fid) & 0xffffffff)
         cv2.setRNGSeed(int(fid) & 0x7fffffff)
         start = perf_counter()
-        current = self.detector(cv2.cvtColor(image, cv2.COLOR_BGR2RGB), K, pose, distortion, boxes)
+        if len(arc_masks) > 1:
+            raise ValueError("Expected at most one exclusion mask per frame")
+        current = self.detector(cv2.cvtColor(image, cv2.COLOR_BGR2RGB), K, pose, distortion, boxes,
+                                arc_exclusion_mask=arc_masks[0] if arc_masks else None)
         for label, mark in current.items():
-            mark["3d_line"] = copy.deepcopy(self.nominal_lines[label])
-            if "circle" in label:
+            if "3d_line" in mark:
+                mark["3d_line"] = copy.deepcopy(self.nominal_lines[label])
+            if "3d_circle" in mark:
                 mark["3d_circle"] = copy.deepcopy(self.nominal_circles[label])
         audit = dict(frame_id=fid, detect_seconds=perf_counter()-start,
                      counts={k:len(v["2d_pts"]) for k,v in current.items()})

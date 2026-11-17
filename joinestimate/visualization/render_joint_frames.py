@@ -315,7 +315,7 @@ def _render_comparison(out, max_frames, rows, records, resolution, fingerprint,
         for name, data in obs.items():
             if (
                 data.get("2d_pts") is None
-                or data.get("3d_circle" if "circle" in name else "3d_line") is None
+                or data.get("3d_circle" if "circle" in name.lower() else "3d_line") is None
             ):
                 continue
             pts = np.asarray(data["2d_pts"], dtype=np.float64).reshape(-1, 2)
@@ -331,7 +331,7 @@ def _render_comparison(out, max_frames, rows, records, resolution, fingerprint,
                 (fid, name, i, float(x), float(y)) for i, (x, y) in enumerate(pts)
             )
         counts = {name: len(pts) for name, pts in markings.items()}
-        n_arc = sum(n for name, n in counts.items() if "circle" in name)
+        n_arc = sum(n for name, n in counts.items() if "circle" in name.lower())
         n_straight = sum(counts.values()) - n_arc
         all_sift = (
             np.concatenate(endpoints[fid]) if endpoints[fid] else np.empty((0, 2))
@@ -346,10 +346,18 @@ def _render_comparison(out, max_frames, rows, records, resolution, fingerprint,
                   np.asarray(source["gbpts_3d"], dtype=float).reshape(-1, 3))
         if any(len(w) != len(observed) for w in worlds):
             raise ValueError(f"Unpaired global observations for frame {fid}")
-        if gb.get("observation_weights") is not None:
-            active = np.asarray(gb["observation_weights"]) > 0
-            observed = observed[active]
+        active = np.ones(len(observed), dtype=bool) if gb.get("observation_weights") is None else (
+            np.asarray(gb["observation_weights"]) > 0)
+        if "initial_global_xy" in source:
+            initial_active = np.asarray(source["input_observation_weights"]) > 0
+            observations = (np.asarray(source["initial_global_xy"], dtype=float).reshape(-1, 2)[initial_active],
+                            observed[active])
+            normals = np.asarray(gb["image_normals"], dtype=float).reshape(-1, 2)[active]
+            worlds = worlds[0][initial_active], worlds[1][active]
+        else:
+            observations = observed[active], observed[active]
             worlds = tuple(w[active] for w in worlds)
+            normals = None
         initial_angles = source["initial"].get("camera_params")
         if initial_angles is None:
             initial_angles = camera_params_from_K_w2c(raw["K"], raw["w2c"], image.shape[0])
@@ -367,10 +375,18 @@ def _render_comparison(out, max_frames, rows, records, resolution, fingerprint,
         }
         text_lines = [camera_text_lines(info) for info in camera_info.values()]
         errors = []
-        for camera, world in zip((raw, ref), worlds):
+        drawn_observations = []
+        for side_index, (camera, world, observed) in enumerate(zip((raw, ref), worlds, observations)):
             projected = project(
                 world, camera["K"], camera["w2c"], camera["dist_coeffs"]
             )
+            if side_index == 1 and normals is not None:
+                single = np.any(normals != 0., axis=1)
+                # The observed location along the stripe is unknown. Show the
+                # foot on its native-image tangent, including in undistorted views.
+                signed = np.sum((projected[single] - observed[single]) * normals[single], axis=1)
+                observed[single] = projected[single] - signed[:, None] * normals[single]
+            drawn_observations.append(observed)
             errors.append(float(np.linalg.norm(projected - observed, axis=1).mean()) if len(observed) else None)
         row = dict(
             frame_id=fid,
@@ -387,8 +403,9 @@ def _render_comparison(out, max_frames, rows, records, resolution, fingerprint,
             pair_view=f"sift_pairs.html?frame={fid}" if len(all_sift) else None,
         )
         if pitch.version:
-            row.update(refined_pitch_length_m=pitch.length_m, pitch_geometry_version=pitch.version)
-        for label, lines, err in zip(("INITIAL", "REFINED"), text_lines, errors):
+            row.update(refined_pitch_length_m=pitch.length_m, pitch_geometry_version=pitch.version,
+                       penalty_arc_center_offsets_m=pitch.penalty_arc_center_offsets_m)
+        for label, lines, err, observed in zip(("INITIAL", "REFINED"), text_lines, errors, drawn_observations):
             camera_log.append(
                 f"{fid:05d} {label} | {len(observed)} global anchors | reprojection "
                 + ("N/A" if err is None else f"{err:.3f} px") + " | "
@@ -396,8 +413,8 @@ def _render_comparison(out, max_frames, rows, records, resolution, fingerprint,
             )
         for undistorted, folder in ((False, "distorted"), (True, "undistorted")):
             panels = {True: [], False: []}
-            for side, camera, error, world, panel_pitch in zip(("initial", "refined"), (raw, ref), errors,
-                                                              worlds, (initial_pitch, pitch)):
+            for side, camera, error, world, panel_pitch, observed in zip(
+                    ("initial", "refined"), (raw, ref), errors, worlds, (initial_pitch, pitch), drawn_observations):
                 K, dist = camera["K"], camera["dist_coeffs"]
                 base = field_view(image, camera, undistorted, pitch=panel_pitch)
                 observed_view = (
@@ -425,7 +442,7 @@ def _render_comparison(out, max_frames, rows, records, resolution, fingerprint,
                         draw_sift_points(panel, sift_view)
                     for name, pixels in line_pixels:
                         for pixel in pixels:
-                            draw_marker(panel, pixel, "circle" in name)
+                            draw_marker(panel, pixel, "circle" in name.lower())
                     draw_global_keypoints(panel, observed_view, projected_view)
                     draw_frame_readout(
                         panel,

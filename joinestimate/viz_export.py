@@ -47,6 +47,10 @@ def write_viz_export(export_dir, batch, initial, warm, result):
             "marks": {name: {key: mark[key] for key in MARK_FIELDS if key in mark}
                       for name, mark in marks.items()},
         })
+        if "auto_junctions" in result.stage2:
+            frames[-1]["global"]["image_normals"] = global_points["image_normals"][i]
+            frames[-1]["initial_global_xy"] = original["gb_matching_dict"]["pts2d"][i]
+            frames[-1]["auto_junctions"] = result.stage2["auto_junctions"]["frames"][fid]
     matches = []
     for (i, j), (p, q) in solve["loc_matching_dict"].items():
         matches.append(dict(frame_id_i=frame_ids[i], frame_id_j=frame_ids[j], pts_cur=p, pts_nb=q,
@@ -59,8 +63,7 @@ def write_viz_export(export_dir, batch, initial, warm, result):
                                        pitch_geometry_version=PITCH_GEOMETRY_VERSION,
                                        tripod_params=original["tripod_params_init"],
                                        distort_params=original["distort_params_init"]),
-                    final_model=dict(width_m=result.pitch_width_m, length_m=result.pitch_length_m,
-                                     pitch_geometry_version=PITCH_GEOMETRY_VERSION,
+                    final_model=dict(**result.pitch.as_model(),
                                      tripod_params=result.tripod_params, distort_params=result.distort_params))
 
     folder = Path(export_dir)

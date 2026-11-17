@@ -51,8 +51,9 @@ def main():
 
     gallery = Path.cwd() / "review"
     result = calibrate_keyframes(frames, matches=edges, tripod_init=tripod, distort_init=[[0.]],
-                                 detection_workers=2, visualization_dir=gallery)
+                                 detection_workers=2, visualization_dir=gallery, auto_junctions=True)
     assert list(result.cameras) == [91000, 71]
+    assert result.stage2["auto_junctions"]["counts"]["keep"] > 0
     assert result.stage2["observations"]["sift_matches"] == len(edges[0]["pts_cur"])
     rows = json.loads((gallery / "frames.json").read_text(encoding="utf-8"))["frames"]
     assert {row["frame_id"] for row in rows} == set(result.cameras)

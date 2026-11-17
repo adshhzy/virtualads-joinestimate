@@ -3,4 +3,4 @@ joinestimate/**/*.py text eol=lf
 /viz_compare_frames.py text eol=lf
 /requirements-calibration.txt text eol=lf
 # Preserve the original bytes of the VirtualAds host integration example.
-/online_integration/init_key_frame_online_process.py -text
+/online_integration/init_key_frame_online_process.py -text whitespace=trailing-space,space-before-tab,cr-at-eol

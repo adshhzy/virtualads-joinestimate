@@ -11,7 +11,7 @@ from analysis.lines.straight_projection_errors import ProjectedSegment
 from analysis.circle.center_circle_metrics import PhysicalCircle
 import joint_refine_estimate as entry
 import utils
-from joinestimate.geometry.pitch_result import NOMINAL_CIRCLES, ResultPitch, arc_angles, legacy_resize as resize
+from joinestimate.geometry.pitch_result import NOMINAL_CIRCLES, ResultPitch, legacy_resize as resize
 
 
 def read_csv(path):
@@ -34,8 +34,9 @@ def circle_curve(camera, pitch, label, circles, model=None):
             center, radius = model.get('circle_center_xyz', center), model.get('circle_radius_m', radius)
         center, radius = pitch.circle((center, radius))
         return PhysicalCircle(camera, center, radius)
-    center, radius = pitch.circle((center, radius))
-    return PhysicalCircle(camera, center, radius, angle_bounds=arc_angles(center, radius))
+    nominal = (center, radius)
+    center, radius = pitch.circle(nominal)
+    return PhysicalCircle(camera, center, radius, angle_bounds=pitch.arc_angles(nominal))
 
 
 def equal_frame(rows, label, source):

@@ -14,6 +14,7 @@ import shapely.affinity
 
 from .detection.center_circle_sampling import visible_circle_samples
 from .detection.lower_line_sampling import LOWER_LINES, TOUCHLINE, measured_lower_line
+from .geometry.pitch_result import NOMINAL_CIRCLES, arc_angles
 
 
 def undistort_2d_points(pts2d, K, dist_coeffs):
@@ -186,6 +187,9 @@ class SoccerLSD:
         )
 
         self.lines_dict_3d, self.circle_dict_3d = self._get_soccer_field_lines()
+        for label in ("Circle left", "Circle right"):
+            center, radius = NOMINAL_CIRCLES[label]
+            self.circle_dict_3d[label] = (np.array(center), radius)
         self.line_names, self.effective_line_name_prefix = self.get_line_name()
 
         # Soccer Field Segmentation
@@ -1061,6 +1065,61 @@ class SoccerLSD:
                                       self.line_sample_density, self.line_min_points,
                                       self.line_sample_points_max, self.line_extend/2)
 
+    def _penalty_arc_measurement(self, label, image, K, w2c, distortion, boxes, valid_mask, marks):
+        center, radius = self.circle_dict_3d[label]
+        lo, hi = arc_angles(center, radius)
+        angle = np.linspace(lo, hi, 241)
+        world = center + radius * np.column_stack((np.cos(angle), np.sin(angle), np.zeros_like(angle)))
+
+        def project_visible(points):
+            uv = np.full((len(points), 2), np.nan)
+            front = points @ w2c[2, :3] + w2c[2, 3] > 1e-6
+            if front.any():
+                uv[front] = project(points[front], K, w2c, distortion)
+            return uv
+
+        # One native-resolution crop around the visible finite arc. No chords
+        # or projected locations are emitted as paint observations.
+        prior = project_visible(world)
+        height, width = image.shape[:2]
+        wh = np.array([width, height])
+        band = self.line_extend / 2.
+        visible = np.all((prior >= -band) & (prior < wh + band), axis=1)
+        if visible.sum() < 2:
+            return None
+        pad = band + 10.
+        x0, y0 = np.clip(np.floor(prior[visible].min(axis=0) - pad), 0, wh).astype(int)
+        x1, y1 = np.clip(np.ceil(prior[visible].max(axis=0) + pad + 1), 0, wh).astype(int)
+        if min(x1 - x0, y1 - y0) < 24:
+            return None
+        gray = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_RGB2GRAY)
+        segments = self.line_segment_detector.detect(gray)[0]
+        if segments is None:
+            return None
+        segments = segments.reshape(-1, 4) + np.array([x0, y0, x0, y0])
+
+        # Include both the physical box front and, where available, the
+        # observed front. This also protects against a biased stage-one camera.
+        front_label = f"Big rect. {label.split()[1]} main"
+        box_line = self.lines_dict_3d[front_label]
+        front_uv = project_visible(np.linspace(box_line[0], box_line[1], 801))
+        front_uv = front_uv[np.isfinite(front_uv).all(axis=1)]
+        front_mark = marks.get(front_label)
+        if front_mark is not None:
+            front_uv = np.vstack((front_uv, front_mark["2d_pts_ori"]))
+        if len(front_uv) == 0:
+            return None
+        # The NaN break keeps the shared tangent estimator off the straight
+        # chord between the two ends of this open curve.
+        points, support = visible_circle_samples(
+            image, segments, np.vstack((prior, [np.nan, np.nan])), boxes, valid_mask,
+            self.line_sample_density, self.line_min_points, self.line_sample_points_max,
+            band, box_front=front_uv,
+        )
+        if not len(points):
+            return None
+        return {"2d_pts": points, "selected_points": support, "3d_circle": (center, radius)}
+
     def fusion_and_fit(self, line_dict, K, w2c, valid_box, dist_coeffs=None,
                        image=None, boxes=None, valid_mask=None):
         fusion_names = self.effective_line_name_prefix
@@ -1204,7 +1263,8 @@ class SoccerLSD:
         if coverage < self.min_line_coverage:
             return False
         return True
-    def __call__(self, image, K, w2c, dist_coeffs, invalid_bbox_lst=None, valid_mask=None):
+    def __call__(self, image, K, w2c, dist_coeffs, invalid_bbox_lst=None, valid_mask=None,
+                 *, arc_exclusion_mask=None):
         ret_dict = {}
         boxes = None if invalid_bbox_lst is None else np.asarray(invalid_bbox_lst).reshape(-1, 4)
 
@@ -1241,6 +1301,19 @@ class SoccerLSD:
         # 自动排除受遮挡/破损/初始估计偏差干扰的低可信度线(2d_pts 为空 或 评估不通过)
         fit_dict = {lname: ld for lname, ld in fit_dict.items()
                     if (ld.get('2d_pts') is not None) and self._line_reliable(lname, ld, K, w2c, dist_coeffs, x1, y1)}
+        arc_valid = valid_mask
+        if arc_exclusion_mask is not None:
+            blocked = np.asarray(arc_exclusion_mask)
+            if blocked.shape != image.shape[:2]:
+                raise ValueError("arc_exclusion_mask must match the original image shape")
+            arc_valid = blocked == 0
+            if valid_mask is not None:
+                valid = np.asarray(valid_mask) > 0
+                arc_valid &= np.all(valid, axis=2) if valid.ndim == 3 else valid
+        for label in ("Circle left", "Circle right"):
+            arc = self._penalty_arc_measurement(label, image, K, w2c, dist_coeffs, boxes, arc_valid, fit_dict)
+            if arc is not None:
+                fit_dict[label] = arc
         return fit_dict
 
     def draw_lines(self, image, lines, color=(255,0,0), thickness=1):

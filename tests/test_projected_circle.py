@@ -3,7 +3,8 @@ import unittest
 import cv2
 import numpy as np
 
-from joinestimate.solver.projected_circle import normal_pixel_distance
+from joinestimate.geometry.pitch_geometry import arc_angles, circle_world
+from joinestimate.solver.projected_circle import normal_pixel_distance, penalty_arc_pixel_residual
 
 
 class ProjectedCircleTest(unittest.TestCase):
@@ -50,6 +51,43 @@ class ProjectedCircleTest(unittest.TestCase):
                                          self.K, self.camera, self.lens)
         self.assertEqual(residual.shape, (2,))
         self.assertTrue(np.all(np.isfinite(residual) & (residual > 2000.)))
+
+    def test_distorted_penalty_arcs_stop_at_penalty_area_endpoints(self):
+        for side in (-1., 1.):
+            with self.subTest(side=side):
+                self.geometry = circle_world(([side*41.5, 0., 0.], self.radius), 62., 112.)
+                lo, hi = arc_angles(*self.geometry)
+                # Place this goal in view at the original oblique angle and lens distortion.
+                self.camera[:3, 3] = [3., -2., 38.] - self.camera[:3, :3] @ self.geometry[0]
+                theta = np.array([lo, (lo+hi)/2, hi])
+                uv = self.pixel(theta, self.radius)
+                np.testing.assert_allclose(self.geometry[0][0] + self.radius*np.cos([lo, hi]),
+                                           side*(112./2 - 16.5), atol=1.e-12, rtol=0)
+                t = self.pixel(theta+1.e-5, self.radius) - self.pixel(theta-1.e-5, self.radius)
+                t /= np.linalg.norm(t, axis=1)[:, None]
+                normal = np.array([-t[1, 1], t[1, 0]])
+                delta = np.array([-4*t[0], 2*normal, 5*t[-1]])
+                residual = penalty_arc_pixel_residual(uv+delta, self.geometry, self.K, self.camera, self.lens)
+                np.testing.assert_allclose(residual, delta, atol=1.e-7, rtol=0)
+                # Continuing the circle a little inside the box must incur endpoint distance.
+                beyond = self.pixel([lo-.12, hi+.12], self.radius)
+                residual = penalty_arc_pixel_residual(beyond, self.geometry, self.K, self.camera, self.lens)
+                np.testing.assert_allclose(residual, beyond-uv[[0,2]], atol=1.e-7, rtol=0)
+                np.testing.assert_allclose(penalty_arc_pixel_residual(uv, self.geometry, self.K, self.camera,
+                                                                     self.lens), 0, atol=1.e-7, rtol=0)
+
+    def test_only_unpainted_part_in_front_of_camera(self):
+        # The whole D on the right faces towards negative X. Its unused half at
+        # positive X would still be projectable; it cannot attract the measurements.
+        self.geometry = (np.array([41.5, 0., 0.]), self.radius)
+        pose = np.eye(4)
+        pose[:3, :3] = cv2.Rodrigues(np.array([0., -np.pi/2, 0.]))[0]
+        pose[2,3] = -41.5
+        residual = penalty_arc_pixel_residual([[580.,410.]], self.geometry, self.K, pose, self.lens)
+        self.assertEqual(residual.shape, (1,2))
+        self.assertTrue(np.isfinite(residual).all())
+        self.assertGreater(np.linalg.norm(residual), 2000.)
+        self.assertEqual(penalty_arc_pixel_residual([], self.geometry, self.K, pose, self.lens).shape, (0,2))
 
 
 if __name__ == "__main__":

@@ -21,6 +21,9 @@ class PartialJacobianTests(unittest.TestCase):
                for row in cameras]
         nominal = np.array([[-52.5, 34., 0.], [52.5, 34., 0.]])
         marking = {'3d_line': nominal, '2d_pts': pix[0][:2]}
+        arc = (np.array([41.5, 0., 0.]), 9.15)
+        arc_pts = utils.project(np.array([[32.35, 0., 0.], [33., -3.4, 0.]]),
+                                *utils.parse_params([1080, 1920], cameras[0], tripod, lens))
         # The unsorted edges share endpoints across frames; an empty marking
         # and an unobserved global frame must preserve every later row offset.
         graph = {(2, 1): (pix[2], pix[1]), (0, 1): (pix[0], pix[1])}
@@ -29,7 +32,9 @@ class PartialJacobianTests(unittest.TestCase):
         kw = dict(camera_params_init=cameras, tripod_params_init=tripod, distort_params_init=lens,
                   resolution=[1080, 1920], update_camera_params=True,
                   update_tripod_params=True, update_distort_params=True,
-                  loc_matching_dict=graph, paired_lines_lst=[{'Side line bottom': marking}, {}, {}],
+                  loc_matching_dict=graph, paired_lines_lst=[
+                      {'Circle right': {'3d_circle': arc, '2d_pts': arc_pts}, 'Side line bottom': marking},
+                      {}, {}],
                   gb_matching_dict=dict(pts3d=coords, pts2d=[pix[0], pix[1][:0], pix[2]],
                                         kpidx=[ids, ids[:0], ids]),
                   max_nfev=20, online=False, verbose=0)
@@ -65,12 +70,34 @@ class PartialJacobianTests(unittest.TestCase):
         np.testing.assert_array_equal(self.partial.objective(point), initial)
 
     def test_weighted_rows_and_base_changes_near_bounds(self):
+        arc_rows = self.problem.labels == "arc"
+        self.assertEqual(arc_rows.sum(), 4)
+        self.assertTrue(self.geometry.length_rows[arc_rows].all())
+        self.assertFalse(self.geometry.width_rows[arc_rows].any())
         self.assert_matches_full(self.x)
         upper = self.x.copy()
         upper[1] += .002
         upper[-2:] = [np.nextafter(75., 70.), np.nextafter(90., 100.)]
         self.assert_matches_full(upper)
         self.assert_matches_full(self.x)
+
+    def test_normal_observations_match_full_differences_in_every_subset(self):
+        gb = self.problem.kwargs["gb_matching_dict"]
+        normals = np.array([[.6, .8], [0., 0.], [-.8, .6]])
+        gb["image_normals"] = [normals, normals[:0], normals[::-1]]
+        self.partial = PartialNumericJacobian(self.problem, self.pattern, self.scales, self.bounds, self.unpack)
+        self.assert_matches_full(self.x)
+
+    def test_penalty_arc_cost_at_production_line_weight(self):
+        self.problem.kwargs["line_points_total_weights"] = .25
+        params = self.unpack(self.x)
+        mark = self.problem.kwargs["paired_lines_lst"][0]["Circle right"]
+        _, _, _, (intrinsics, poses, distortion) = self.problem.cameras_at(params)
+        native = utils.penalty_arc_pixel_residual(
+            mark["2d_pts"], mark["3d_circle"], intrinsics[0], poses[0], distortion[0])
+        self.assertGreater(np.linalg.norm(native), 1.)
+        rows = self.problem.residual(params)[self.problem.labels == "arc"]
+        np.testing.assert_allclose(rows, .5 * native.ravel(), rtol=0, atol=1.e-10)
 
     def test_mixed_precision_graph_keeps_per_edge_fallback_in_subsets(self):
         graph = self.problem.kwargs['loc_matching_dict'].copy()

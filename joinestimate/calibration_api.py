@@ -11,12 +11,13 @@ from numpy.typing import ArrayLike
 from .detection.parallel_paint_detection import TWO_STAGE_DETECTOR, measure_frames, validate_workers
 from .solver.corner_constraints import replace_corner_observations
 from .solver.observations import build_loc_matching_dict, build_loc_residual_weights, camera_params_from_K_w2c
-from .geometry.pitch_geometry import LENGTH_BOUNDS, WIDTH_BOUNDS, global_world
+from .geometry.pitch_geometry import LENGTH_BOUNDS, WIDTH_BOUNDS, PITCH_GEOMETRY_VERSION, global_world
+from .geometry.pitch_result import ResultPitch
 from .solver.shared_pitch_width import fit, stage2_problem
 from .solver.stage1_consensus import (GLOBAL_REJECT_1080P, GLOBAL_THRESHOLD_1080P,
                                                   SIFT_THRESHOLD_1080P, reweight_stage1_observations)
 from .matching.sift_occlusions import bbox_mask, clean_match_records
-from .utils import correct_legacy_keypoint_51
+from .utils import compute_reprojection_error, correct_legacy_keypoint_51, project
 
 
 class MatchFrameInput(TypedDict):
@@ -69,6 +70,8 @@ class FrameCamera(TypedDict):
     gbpts_3d: np.ndarray
     observation_weights: np.ndarray
     line_samples: dict[str, np.ndarray]
+    stage2_global_xy: NotRequired[np.ndarray]
+    stage2_global_normals: NotRequired[np.ndarray]
 
 
 @dataclass
@@ -82,6 +85,13 @@ class CalibrationResult:
     stage1: dict
     stage2: dict
     timing: dict[str, float]
+    penalty_arc_center_offsets_m: tuple[float, float] = (0., 0.)
+
+    @property
+    def pitch(self) -> ResultPitch:
+        """Field geometry for subsequent online landmarks, markings and rendering."""
+        return ResultPitch(self.pitch_width_m, self.pitch_length_m, PITCH_GEOMETRY_VERSION,
+                           penalty_arc_center_offsets_m=self.penalty_arc_center_offsets_m)
 
 
 def _frame_id(value):
@@ -232,6 +242,8 @@ def calibrate_keyframes(
     pitch_width_m: float = 68., detection_workers: int = 4, device: str | None = None,
     matcher=None, export_dir: str | PathLike[str] | None = None,
     visualization_dir: str | PathLike[str] | None = None,
+    auto_junctions: bool = False,
+    estimate_penalty_arc_center_offsets: bool = True,
     post_stage1_filter: bool = True, post_stage1_global_px: float = GLOBAL_THRESHOLD_1080P,
     post_stage1_sift_px: float = SIFT_THRESHOLD_1080P, post_stage1_global_reject_px: float | None = GLOBAL_REJECT_1080P,
 ) -> CalibrationResult:
@@ -243,12 +255,21 @@ def calibrate_keyframes(
     observations before stage two. Returned matches retain their input multipliers for replay.
     A finite post_stage1_global_reject_px allows hard rejection of a high-error global
     point when visible pitch geometry contradicts it. None keeps soft weighting only.
+    auto_junctions reviews T/L landmarks on the native images after stage one and
+    applies two-axis, line-normal, retained or zero-weight measurements in stage two.
+    estimate_penalty_arc_center_offsets fits a longitudinal offset (in metres) for each
+    observed penalty arc in stage two. Positive shifts point toward midfield. The
+    penalty spots and penalty-area fronts retain their dimensions from each goal line.
     export_dir writes calibration_viz.zip for viz_compare_frames.py --export_dir after fitting.
     visualization_dir renders the complete comparison gallery there before returning.
     Omitting it performs no visualization I/O. Export time is reported separately from fit time.
     """
     start = perf_counter()
     validate_workers(detection_workers, None)
+    if not isinstance(auto_junctions, (bool, np.bool_)):
+        raise ValueError("auto_junctions must be a boolean")
+    if not isinstance(estimate_penalty_arc_center_offsets, (bool, np.bool_)):
+        raise ValueError("estimate_penalty_arc_center_offsets must be a boolean")
     if not isinstance(post_stage1_filter, (bool, np.bool_)):
         raise ValueError("post_stage1_filter must be a boolean")
     if not (LENGTH_BOUNDS[0] <= pitch_length_m <= LENGTH_BOUNDS[1]
@@ -287,12 +308,13 @@ def calibrate_keyframes(
               update_distort_params=True, paired_lines_lst=[{} for _ in batch],
               circle_residual="image_normal", lower_residual="ground", line_points_total_weights=.25)
     options = dict(mode="joint", length_mode="joint", width_m=pitch_width_m, length_m=pitch_length_m,
-                   near_weight="strong", partial_jacobian=True, max_nfev=100)
+                   near_weight="strong", partial_jacobian=True, max_nfev=100,
+                   estimate_penalty_arc_center_offsets=False)
     saved = dict(frame_ids=ids, estimate_kwargs=kw, loc_residual_weights=weights, lower_sampling="coherent",
                  pitch_width_options=options, near_weight_reference=[])
     first, stage1, _ = fit(saved, **options)
     detection_start = perf_counter()
-    jobs = ((f["index"], K, pose, dc, f["bboxes"], f["image_bgr"])
+    jobs = ((f["index"], K, pose, dc, f["bboxes"], f["image_bgr"], masks[f["index"]])
             for f, K, pose, dc in zip(batch, *first[:3], strict=True))
     marks = [mark for mark, _, _ in measure_frames(jobs, None, TWO_STAGE_DETECTOR, stage1["width_m"],
                                                    stage1["length_m"], workers=detection_workers)]
@@ -308,17 +330,40 @@ def calibrate_keyframes(
             reviewed_corners=reviewed_corners, occlusion_masks=masks)
         filter_report = dict(filter_report, enabled=True)
         filter_seconds = perf_counter() - filter_start
-    del masks
     warm = stage2_problem(stage2_input, first, stage1, marks)
+    warm["pitch_width_options"]["estimate_penalty_arc_center_offsets"] = bool(estimate_penalty_arc_center_offsets)
+    if auto_junctions:
+        from .solver.junction_observations import prepare_auto_junctions
+
+        junction_start = perf_counter()
+        warm, junction_report = prepare_auto_junctions(warm, first, stage1, batch, masks, reviewed_corners)
+        junction_seconds = perf_counter() - junction_start
+    del masks
     second, stage2, _ = fit(warm, **warm["pitch_width_options"])
     Ks, poses, distortions, params, tripod, polynomial = second
     length, width = stage2["length_m"], stage2["width_m"]
+    offsets = tuple(stage2["penalty_arc_center_offsets_m"])
     cameras = {}
     for i, fid in enumerate(ids):
         cameras[fid] = FrameCamera(frame_id=fid, K=Ks[i], w2c=poses[i], dist_coeffs=distortions[i],
-                                   camera_params=params[i], gbpts_3d=global_world(gb["pts3d"][i], gb["kpidx"][i], width, length),
+                                   camera_params=params[i], gbpts_3d=global_world(gb["pts3d"][i], gb["kpidx"][i], width, length, offsets),
                                    observation_weights=warm["estimate_kwargs"]["gb_matching_dict"]["observation_weights"][i],
                                    line_samples={k: v["2d_pts"] for k, v in marks[i].items()})
+    if auto_junctions:
+        final = warm["estimate_kwargs"]["gb_matching_dict"]
+        active_distances = []
+        for i, (fid, cam) in enumerate(cameras.items()):
+            cam["stage2_global_xy"] = final["pts2d"][i]
+            normals = cam["stage2_global_normals"] = final["image_normals"][i]
+            delta = project(cam["gbpts_3d"], Ks[i], poses[i], distortions[i]) - final["pts2d"][i]
+            distance = np.linalg.norm(delta, axis=1)
+            single = np.any(normals != 0., axis=1)
+            distance[single] = np.abs(np.sum(delta[single] * normals[single], axis=1))
+            active_distances.extend(distance[cam["observation_weights"] > 0])
+        stage2["global_active_residual_px"] = float(np.mean(active_distances)) if active_distances else None
+        stage2["global_reprojection_px"] = float(compute_reprojection_error(
+            Ks, poses, distortions, [cam["gbpts_3d"] for cam in cameras.values()], gb["pts2d"]))
+        stage2["auto_junctions"] = junction_report
     counts = dict(global_points=sum(map(len, gb["kpidx"])), sift_pairs=len(clean),
                   sift_matches=sum(row["num_matches"] for row in clean))
     stage1["observations"] = dict(counts, line_points=0)
@@ -332,9 +377,11 @@ def calibrate_keyframes(
                   post_stage1_filter_seconds=filter_seconds,
                   detection_wall_seconds=detection_seconds, stage2_solve_seconds=stage2["solve_seconds"],
                   total_wall_seconds=perf_counter()-start)
+    if auto_junctions:
+        timing["auto_junction_seconds"] = junction_seconds
     result = CalibrationResult(cameras=cameras, pitch_length_m=length, pitch_width_m=width,
                                tripod_params=tripod, distort_params=polynomial, matches=clean,
-                               stage1=stage1, stage2=stage2, timing=timing)
+                               stage1=stage1, stage2=stage2, timing=timing, penalty_arc_center_offsets_m=offsets)
     if export_dir is not None or visualization_dir is not None:
         from contextlib import nullcontext
         from tempfile import TemporaryDirectory

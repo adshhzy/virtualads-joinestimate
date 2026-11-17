@@ -98,7 +98,8 @@ def _edge_probes(segments):
 
 
 def visible_circle_samples(
-    image, segments, prior, boxes, valid_mask, density, minimum, maximum, search_width
+    image, segments, prior, boxes, valid_mask, density, minimum, maximum, search_width,
+    *, box_front=None,
 ):
     """Measure stripe centers on locally verified segments. The camera prior only gates identity."""
     empty = np.empty((0, 2), dtype=np.float64)
@@ -116,7 +117,8 @@ def visible_circle_samples(
     )
     if not np.any(valid):
         return empty, empty
-    dist, nearest = cKDTree(prior[valid]).query(probes)
+    curve_tree = cKDTree(prior[valid])
+    dist, nearest = curve_tree.query(probes)
     directions = chords[valid][nearest] / chord_length[valid][nearest, None]
     keep = (dist <= search_width) & (
         np.abs((directions * tangents).sum(axis=1)) >= np.cos(np.deg2rad(25))
@@ -166,6 +168,20 @@ def visible_circle_samples(
     if len(centers) < 2:
         return empty, empty
     centers = np.asarray(centers)
+    if box_front is not None:
+        # A near-tangent straight penalty-box front can pass the angle/paint
+        # gates at the ends of the D. Compare the measured *stripe centers*
+        # to both markings before selecting spatially diverse samples.
+        front_dist = cKDTree(box_front).query(centers)[0]
+        arc_dist, index = curve_tree.query(centers)
+        interior = (index > 0) & (index < len(curve_tree.data) - 1)
+        separate = interior & (arc_dist <= search_width) & (front_dist > np.maximum(12., arc_dist + 8.))
+        if separate.sum() < 2:
+            return empty, empty
+        centers = centers[separate]
+        scores = np.asarray(scores)[separate]
+        angles = np.asarray(angles)[separate]
+        inliers = np.asarray(inliers).reshape(-1, 3, 2)[separate].reshape(-1, 2)
     # Farthest-point thinning selects among observed pixels only, including across separate visible arcs.
     selected = [int(np.argmax(scores))]
     separation = np.linalg.norm(centers - centers[selected[0]], axis=1)

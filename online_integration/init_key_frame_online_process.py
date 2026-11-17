@@ -133,9 +133,11 @@ class InitKeyFrameOnlineProcess(Process):
             tripod_params = np.load(tripod_params_checkpoint)
             distort_params = self.init_distort_params.copy()  # 场边广告
         else:
+            import json
             from importlib.util import find_spec
             from multiprocessing import current_process
             from pathlib import Path
+            from tempfile import NamedTemporaryFile
 
             import cv2
             import torch
@@ -185,6 +187,8 @@ class InitKeyFrameOnlineProcess(Process):
             result = calibrate_keyframes(
                 frames, tripod_init=self.init_tripod_params, distort_init=curve,
                 device=self.device if torch.cuda.is_available() else 'cpu',
+                auto_junctions=getattr(self.config, 'joinestimate_auto_junctions', False),
+                estimate_penalty_arc_center_offsets=getattr(self.config, 'estimate_penalty_arc_center_offsets', True),
                 detection_workers=workers, **export_options,
             )
             cameras = [result.cameras[int(fid)] for fid in frame_id_list]
@@ -193,8 +197,19 @@ class InitKeyFrameOnlineProcess(Process):
             dist_coeffs_list = [cam['dist_coeffs'] for cam in cameras]
             gb_pts3d_list = [cam['gbpts_3d'] for cam in cameras]
             tripod_params, distort_params = result.tripod_params, result.distort_params
+            # The live calibration process can restore this geometry alongside its tripod.
+            pitch_path = Path(tripod_params_checkpoint).with_suffix('.pitch.json')
+            stream = NamedTemporaryFile(dir=pitch_path.parent, mode='w', encoding='utf-8', delete=False)
+            temporary_pitch = Path(stream.name)
+            try:
+                with stream:
+                    json.dump(result.pitch.as_model(), stream, allow_nan=False)
+                os.replace(temporary_pitch, pitch_path)
+            finally:
+                temporary_pitch.unlink(missing_ok=True)
             logger.info(f"[Init Key Frame Online] joint fit: {len(cameras)} frames, "
                         f"pitch={result.pitch_length_m:.3f} x {result.pitch_width_m:.3f} m, "
+                        f"penalty arc offsets (left, right)={result.penalty_arc_center_offsets_m} m, "
                         f"observations={result.stage2['observations']}, timing={result.timing}")
         np.save(tripod_params_checkpoint, tripod_params)
         self.camera_params.set_tripod_params(tripod_params)

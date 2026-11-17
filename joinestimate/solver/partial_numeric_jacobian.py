@@ -5,6 +5,7 @@ import numpy as np
 from scipy.optimize._numdiff import approx_derivative, group_columns
 
 from .. import utils
+from .problem import marking_layout
 
 
 class _Group:
@@ -38,7 +39,7 @@ class _Group:
                 self.global_sources.append((frame, world, indices))
             selected.append(selection)
             cursor = end
-        for key in ('pts3d', 'pts2d', 'kpidx', 'observation_weights'):
+        for key in ('pts3d', 'pts2d', 'kpidx', 'observation_weights', 'image_normals'):
             if gb.get(key) is not None:
                 subset[key] = [values[selection] for values, selection in zip(gb[key], selected, strict=True)]
 
@@ -63,10 +64,10 @@ class _Group:
             frame_marks = {}
             for name, marking in originals.items():
                 points = marking.get('2d_pts')
-                geometry = '3d_circle' if 'circle' in name else '3d_line'
+                _, geometry, components = marking_layout(name)
                 if points is None or marking.get(geometry) is None:
                     continue
-                end = cursor + len(points)
+                end = cursor + components * len(points)
                 if active[cursor:end].any():
                     frame_marks[name] = marking
                     computed_rows.extend(range(cursor, end))

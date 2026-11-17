@@ -12,13 +12,14 @@ from scipy.sparse import csr_matrix, hstack
 
 from ..detection.lower_line_sampling import TOUCHLINE
 from ..geometry.pitch_geometry import (BOUNDARY_IDS, LENGTH_BOUNDS, LENGTH_DEPENDENT_IDS,
-                            NOMINAL_LENGTH_M, NOMINAL_WIDTH_M, PITCH_GEOMETRY_VERSION,
-                            TANGENT_IDS, WIDTH_BOUNDS, WIDTH_DEPENDENT_IDS, circle_world,
+                            NOMINAL_LENGTH_M, NOMINAL_WIDTH_M, PENALTY_ARC_KEYPOINT_IDS,
+                            PENALTY_ARC_LABELS, PENALTY_ARC_OFFSET_BOUNDS, PITCH_GEOMETRY_VERSION,
+                            TANGENT_IDS, WIDTH_BOUNDS, WIDTH_DEPENDENT_IDS, arc_angles, circle_world,
                             global_world, segment_world, validate_pitch_length)
 from ..sources import SOLVER_SOURCES, file_digest
 from ..utils import parse_params, unproject
 from .lower_line_residual import LOWER_MARKINGS, paint_weights
-from .problem import OfflineProblem, nodal_distortion
+from .problem import OfflineProblem, marking_layout, nodal_distortion
 
 BOUNDARY_LINES = {"Side line top", TOUCHLINE, "Side line left", "Side line right", "Middle line"}
 NEAR_GAINS = {"base": 0., "moderate": 1., "strong": 2., "high": 4.}
@@ -123,6 +124,9 @@ class WidthGeometry:
         self.length_observed = False
         width_rows, length_rows = [], []
         self.global_ids, self.global_source, counts = _global_rows(gb)
+        self.arc_offset_rows = np.zeros((len(problem.labels), 2), dtype=bool)
+        self.arc_sample_counts = np.zeros(2, dtype=int)
+        self.penalty_arc_center_offsets_m = (0., 0.)
         self.global_points = global_world(self.global_source, self.global_ids, NOMINAL_WIDTH_M, self.length_m)
         new_points = []
         offset = 0
@@ -133,6 +137,8 @@ class WidthGeometry:
             self.global_counts.update(map(int, ids[active & np.isin(ids, BOUNDARY_IDS)]))
             self.tangent_counts.update(map(int, ids[active & np.isin(ids, TANGENT_IDS)]))
             new_points.append(self.global_points[offset:offset + count])
+            for side, arc_ids in enumerate(PENALTY_ARC_KEYPOINT_IDS):
+                self.arc_offset_rows[2*offset:2*(offset+count), side] = np.repeat(active & np.isin(ids, arc_ids), 2)
             offset += count
             width_rows.extend(np.repeat(active & np.isin(ids, WIDTH_DEPENDENT_IDS), 2))
             moving = active & np.isin(ids, LENGTH_DEPENDENT_IDS)
@@ -145,11 +151,11 @@ class WidthGeometry:
         new_frames = []
         line_source, line_targets = [], []
         self.circles = {}
+        self.arc_intervals = {}
         for i, marks in enumerate(kw.get("paired_lines_lst") or ()):
             frame = dict(marks)
             for label, item in marks.items():
-                circle = "circle" in label
-                field = "3d_circle" if circle else "3d_line"
+                kind, field, components = marking_layout(label)
                 geom = item.get(field)
                 points = item.get("2d_pts")
                 if geom is None:
@@ -158,7 +164,7 @@ class WidthGeometry:
                 frame[label] = target
                 boundary = False
                 length_dependent = length_evidence = False
-                if circle:
+                if kind == "arc":
                     # Frames often share the same penalty-arc or center-circle definition.
                     # Share solver-owned centers so every frame sees a trial length together.
                     center, radius = circle_world(geom, NOMINAL_WIDTH_M, self.length_m)
@@ -166,6 +172,10 @@ class WidthGeometry:
                     if spec not in self.circles:
                         self.circles[spec] = (center, radius)
                     target[field] = self.circles[spec]
+                    if label in PENALTY_ARC_LABELS:
+                        if spec not in self.arc_intervals:
+                            self.arc_intervals[spec] = np.array(arc_angles(center, radius))
+                        target["arc_angle_interval"] = self.arc_intervals[spec]
                     if joint_length:
                         shifted, _ = circle_world(geom, NOMINAL_WIDTH_M, self.length_m + 1.)
                         length_dependent = length_evidence = np.any(center != shifted)
@@ -186,6 +196,12 @@ class WidthGeometry:
                     line_targets.append(target)
                 if points is None or not len(points):
                     continue
+                if kind == "arc" and geom[0][0] != 0.:
+                    side = int(geom[0][0] > 0.)
+                    start = len(width_rows)
+                    self.arc_offset_rows[start:start + components * len(points), side] = True
+                    if label in PENALTY_ARC_LABELS:
+                        self.arc_sample_counts[side] += len(points)
                 if boundary:
                     self.line_counts[label] += 1
                     if np.isclose(nominal[0, 1], nominal[1, 1], rtol=0., atol=1.e-8):
@@ -193,8 +209,8 @@ class WidthGeometry:
                 if label == TOUCHLINE:
                     near_indices.extend((len(width_rows) + j, int(problem.frame_ids[i]), float(x), float(y))
                                         for j, (x, y) in enumerate(points))
-                width_rows.extend([boundary] * len(points))
-                length_rows.extend([length_dependent] * len(points))
+                width_rows.extend([boundary] * (components * len(points)))
+                length_rows.extend([length_dependent] * (components * len(points)))
                 if length_evidence:
                     self.length_marking_counts[label] += 1
             new_frames.append(frame)
@@ -216,15 +232,25 @@ class WidthGeometry:
     def set_width(self, width):
         self.set_dimensions(width, self.length_m)
 
-    def set_dimensions(self, width, length):
-        if (width, length) == (self.width, self.length_m):
+    def set_dimensions(self, width, length, penalty_arc_center_offsets_m=None):
+        offsets = (self.penalty_arc_center_offsets_m if penalty_arc_center_offsets_m is None
+                   else tuple(penalty_arc_center_offsets_m))
+        dims_changed = (width, length) != (self.width, self.length_m)
+        offsets_changed = offsets != self.penalty_arc_center_offsets_m
+        if not (dims_changed or offsets_changed):
             return
-        self.global_points[:] = global_world(self.global_source, self.global_ids, width, length)
-        self.lines[:] = segment_world(self.line_source, width, length)
-        if length != self.length_m:
+        self.global_points[:] = global_world(self.global_source, self.global_ids, width, length, offsets)
+        if dims_changed:
+            self.lines[:] = segment_world(self.line_source, width, length)
+        if length != self.length_m or offsets_changed:
             for spec, (center, _) in self.circles.items():
-                center[:] = circle_world(spec, width, length)[0]
+                center[:] = circle_world(spec, width, length, offsets)[0]
+        if offsets_changed:
+            for spec, interval in self.arc_intervals.items():
+                center, radius = self.circles[spec]
+                interval[:] = arc_angles(center, radius, offsets[int(center[0] > 0.)])
         self.width, self.length_m = width, length
+        self.penalty_arc_center_offsets_m = offsets
 
 
 def local_row_scales(graph, weights):
@@ -244,7 +270,10 @@ def local_row_scales(graph, weights):
 
 
 def fit(saved, mode="joint", width_m=68., near_weight="base", max_nfev=100, reference_rows=None,
-        length_m=NOMINAL_LENGTH_M, length_mode="fixed", partial_jacobian=False):
+        length_m=NOMINAL_LENGTH_M, length_mode="fixed", partial_jacobian=False,
+        estimate_penalty_arc_center_offsets=True):
+    if not isinstance(estimate_penalty_arc_center_offsets, (bool, np.bool_)):
+        raise ValueError("estimate_penalty_arc_center_offsets must be a boolean.")
     if mode not in ("fixed", "joint") or not WIDTH_BOUNDS[0] <= width_m <= WIDTH_BOUNDS[1]:
         raise ValueError("Choose a fixed or joint pitch width in [60, 75] metres.")
     length_m = validate_pitch_length(length_m)
@@ -305,15 +334,29 @@ def fit(saved, mode="joint", width_m=68., near_weight="base", max_nfev=100, refe
         length_col = len(z0)
         z0 = np.r_[z0, length_m]
         pattern = hstack((pattern, csr_matrix(geometry.length_rows[:, None])), format="csr")
+    # A side becomes adjustable only after its finite D supplies measured paint.
+    # Once enabled, its painted samples and all affected global landmarks share one column.
+    arc_active = (geometry.arc_sample_counts > 0) & estimate_penalty_arc_center_offsets & (base_slope > 0.)
+    arc_start = len(z0)
+    if arc_active.any():
+        z0 = np.r_[z0, np.zeros(np.count_nonzero(arc_active))]
+        pattern = hstack((pattern, csr_matrix(geometry.arc_offset_rows[:, arc_active])), format="csr")
     lower, upper = np.full(z0.size, -np.inf), np.full(z0.size, np.inf)
     if joint_width:
         lower[width_col], upper[width_col] = WIDTH_BOUNDS
     if joint_length:
         lower[length_col], upper[length_col] = LENGTH_BOUNDS
+    lower[arc_start:], upper[arc_start:] = PENALTY_ARC_OFFSET_BOUNDS
 
     def unpack(z):
-        geometry.set_dimensions(z[width_col] if joint_width else width_m,
-                                z[length_col] if joint_length else length_m)
+        width = z[width_col] if joint_width else width_m
+        length = z[length_col] if joint_length else length_m
+        if len(z) > arc_start:
+            offsets = np.zeros(2)
+            offsets[arc_active] = z[arc_start:]
+            geometry.set_dimensions(width, length, offsets)
+        else:
+            geometry.set_dimensions(width, length)
         return convert(z[:camera_size])
 
     def objective(z):
@@ -348,6 +391,11 @@ def fit(saved, mode="joint", width_m=68., near_weight="base", max_nfev=100, refe
                   length_mode=length_mode, length_m=float(geometry.length_m), length_start_m=length_m,
                   length_bounds_m=list(LENGTH_BOUNDS) if joint_length else None,
                   length_active_bound=int(solution.active_mask[length_col]) if joint_length else None,
+                  estimate_penalty_arc_center_offsets=bool(estimate_penalty_arc_center_offsets),
+                  penalty_arc_center_offsets_m=list(geometry.penalty_arc_center_offsets_m),
+                  penalty_arc_center_offsets_active=arc_active.tolist(),
+                  penalty_arc_center_offset_bounds_m=list(PENALTY_ARC_OFFSET_BOUNDS),
+                  penalty_arc_sample_counts=geometry.arc_sample_counts.tolist(),
                   pitch_geometry_version=PITCH_GEOMETRY_VERSION,
                   width_bounds_m=list(WIDTH_BOUNDS), width_active_bound=int(solution.active_mask[width_col]) if joint_width else None,
                   near_weight=near_weight, near_gain=gain, near_by_frame=near_by_frame,
@@ -383,10 +431,14 @@ def write_fit(out, saved, fitted, report, rows):
               for fid, K, pose, dc, cam in zip(ids, Ks, poses, dcs, cams, strict=True)]
     kw = saved["estimate_kwargs"]
     global_ids, world, counts = _global_rows(kw["gb_matching_dict"])
-    physical_world = global_world(world, global_ids, report["width_m"], report["length_m"])
+    arc_offsets = report.get("penalty_arc_center_offsets_m", (0., 0.))
+    physical_world = global_world(world, global_ids, report["width_m"], report["length_m"], arc_offsets)
     np.savez(out / "refined_result.npz", frame_ids=ids, camera_params=cams, tripod_params=tripod, distort_params=poly,
              init_tripod_params=kw["tripod_params_init"], init_distort_params=kw["distort_params_init"],
              pitch_width_m=report["width_m"], pitch_length_m=report["length_m"],
+             penalty_arc_center_offsets_m=arc_offsets,
+             estimate_penalty_arc_center_offsets=report.get("estimate_penalty_arc_center_offsets", False),
+             penalty_arc_center_offsets_active=report.get("penalty_arc_center_offsets_active", (False, False)),
              pitch_width_mode=report["width_mode"], pitch_length_mode=report["length_mode"],
              pitch_width_start_m=report["width_start_m"], pitch_length_start_m=report["length_start_m"],
              pitch_width_bounds_m=report["width_bounds_m"], pitch_length_bounds_m=report["length_bounds_m"] or [],

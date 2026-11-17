@@ -93,8 +93,9 @@ def run(out,case):
         t=perf_counter()
         current=detector(cv2.cvtColor(image,cv2.COLOR_BGR2RGB),*parsed,records[fid].get('bboxes'))
         for name,item in current.items():
-            item['3d_line']=copy.deepcopy(nominal_lines[name])
-            if 'circle' in name:
+            if name in nominal_lines:
+                item['3d_line']=copy.deepcopy(nominal_lines[name])
+            if name in nominal_circles:
                 item['3d_circle']=copy.deepcopy(nominal_circles[name])
         marks.append(current)
         audit.append(dict(frame_id=fid,detect_seconds=perf_counter()-t,
