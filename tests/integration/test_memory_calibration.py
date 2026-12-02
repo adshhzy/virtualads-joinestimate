@@ -13,31 +13,8 @@ import cv2
 import numpy as np
 
 from calibration_api import calibrate_keyframes, match_keyframes
-from utils import keypoint_world_coords_2D, parse_params, project, unproject
-
-
-def make_inputs():
-    resolution = (240, 480)
-    tripod = np.array([0., 92., -19., 0.])
-    ids = np.array([0, 1, 2, 4, 5, 24, 25, 27, 28, 29])
-    world = np.column_stack((np.asarray(keypoint_world_coords_2D)[ids], np.zeros(len(ids))))
-    frames = []
-    for fid, ptz in ((91000, [.60, .02, 1.37]), (71, [.62, -.01, 1.36])):
-        K, pose, dc = parse_params(resolution, ptz, tripod, np.zeros((1, 1)))
-        frames.append(dict(frame_id=fid, K=K, w2c=pose, dist_coeffs=dc, kpidx=ids,
-                           gbpts_3d=world, gbpts_2d=project(world, K, pose, dc),
-                           image_bgr=np.zeros((*resolution, 3), dtype=np.uint8)))
-    p = np.column_stack((np.arange(14) * 15. + 100., np.full(14, 120.)))
-    a, b = frames
-    world_rays, _ = unproject(p, a["K"], a["w2c"], a["dist_coeffs"])
-    q = project(world_rays, b["K"], b["w2c"], b["dist_coeffs"])
-    a["bbox"] = [99, 119, 101, 121]
-    b["sift_mask"] = np.zeros(resolution, np.uint8)
-    x, y = np.rint(q[1]).astype(int)
-    b["sift_mask"][y, x] = 255
-    match = dict(frame_id_i=91000, frame_id_j=71, pts_cur=p, pts_nb=q,
-                 residual_weights=np.arange(1, 15) / 14.)
-    return frames, tripod, match
+from utils import keypoint_world_coords_2D, project
+from .inputs import make_inputs
 
 
 class InMemoryCalibrationTests(unittest.TestCase):
@@ -133,20 +110,36 @@ class InMemoryCalibrationTests(unittest.TestCase):
 
     @unittest.skipUnless(find_spec("lightglue"), "cached SIFT matching uses the optional LightGlue package")
     def test_standalone_matches_both_branches_and_feeds_calibration(self):
+        self._match_both_branches("sift", 128)
+
+    @unittest.skipUnless(find_spec("torch"), "cached feature matching uses torch")
+    def test_superpoint_matches_both_branches_and_feeds_calibration(self):
+        self._match_both_branches("superpoint", 256)
+
+    @unittest.skipUnless(find_spec("torch"), "cached feature matching uses torch")
+    def test_geometry_only_matching_rechecks_boxes_on_non_green_pitch_without_color(self):
+        self._match_both_branches("superpoint", 256, geometry_only=True)
+
+    def _match_both_branches(self, kind, dimension, geometry_only=False):
         import torch
 
         frames, tripod, _ = make_inputs()
         x, y = np.meshgrid(np.arange(-28., 29., 7.), np.arange(-18., 19., 6.))
         world = np.column_stack((x.ravel(), y.ravel(), np.zeros(x.size)))
         # An identifiable descriptor per world point lets the real geometric filters run on CPU.
-        descriptors = np.eye(128, dtype=np.float32)[:len(world)]
+        descriptors = np.eye(dimension, dtype=np.float32)[:len(world)]
         central = (abs(world[:, 0]) <= 14.) & (abs(world[:, 1]) <= 12.)
         for row in frames:
-            row["image_bgr"][:] = (40, 135, 65)
+            row["image_bgr"][:] = (40, 40, 40) if geometry_only else (40, 135, 65)
             xy = project(world, row["K"], row["w2c"], row["dist_coeffs"]).astype(np.float32)
             row["loc_feats"] = dict(keypoints=xy, descriptors=descriptors, scales=np.ones(len(xy)),
                                     oris=np.zeros(len(xy)), image_size=(480, 240),
                                     local_features_mask=central.copy())
+            if kind == "superpoint":
+                row["loc_feats"]["feature_type"] = kind
+                del row["loc_feats"]["scales"], row["loc_feats"]["oris"]
+                if geometry_only:
+                    row["loc_feats"]["pitch_filter"] = dict(pitch_raster="projected", require_color_support=False)
         person = frames[0]["loc_feats"]["keypoints"][29]
         caption = frames[1]["loc_feats"]["keypoints"][31]
         frames[0]["bboxes"] = None
@@ -157,11 +150,16 @@ class InMemoryCalibrationTests(unittest.TestCase):
         minimal = [{k: v for k, v in r.items() if k not in ("kpidx", "gbpts_2d", "gbpts_3d")} for r in frames]
 
         def matcher(inputs):
+            self.assertEqual(inputs["image0"]["descriptors"].shape[-1], dimension)
+            self.assertEqual("scales" in inputs["image0"], kind == "sift")
             a, b = (inputs[k]["descriptors"][0].argmax(dim=1) for k in ("image0", "image1"))
             pairs = torch.nonzero(a[:, None] == b)
             return dict(matches=[pairs], scores=[torch.ones(len(pairs))])
 
         with ExitStack() as scope:
+            if geometry_only:
+                scope.enter_context(patch("joinestimate.matching.match_spatial_frames.grass_or_white_support",
+                                          side_effect=AssertionError("geometric matching computed a color mask")))
             for name in ("calibration_api.fit", "numpy.load", "numpy.save", "cv2.imread", "cv2.SIFT_create"):
                 scope.enter_context(patch(name, side_effect=AssertionError(name)))
             matches = match_keyframes(minimal, device="cpu", matcher=matcher)
@@ -181,6 +179,202 @@ class InMemoryCalibrationTests(unittest.TestCase):
         used, = result.matches
         for key in edge:
             np.testing.assert_array_equal(used[key], edge[key])
+
+    @unittest.skipUnless(find_spec("torch"), "cached feature matching uses torch")
+    def test_rejects_mixed_families_and_mismatched_matcher(self):
+        from types import SimpleNamespace
+        from joinestimate.matching.match_frames import batch_matcher, saved_features
+        sift = {"index": 0, "loc_feats": {}}
+        sp = {"index": 1, "loc_feats": {"feature_type": "superpoint"}}
+        with self.assertRaisesRegex(ValueError, "different feature families"):
+            batch_matcher([sp, sift], "cpu")
+        wrong = SimpleNamespace(conf=SimpleNamespace(input_dim=128, weights="sift_lightglue"))
+        with self.assertRaisesRegex(ValueError, "incompatible with superpoint"):
+            batch_matcher([sp], "cpu", wrong)
+        sp["loc_feats"].update(keypoints=np.empty((0, 2)), descriptors=np.empty((0, 128)), image_size=[32, 32])
+        with self.assertRaisesRegex(ValueError, "descriptors shape"):
+            saved_features(sp, "cpu")
+
+    @unittest.skipUnless(find_spec("torch"), "local feature matching uses torch")
+    def test_native_superpoint_caps_after_pitch_boxes_and_graphics(self):
+        from joinestimate import prepare_superpoint_features
+        frame = make_inputs()[0][0]
+        image = frame["image_bgr"]
+        image[:] = (40, 135, 65)
+        world = np.column_stack((np.arange(-15., 16., 5.), np.zeros((7, 2))))
+        xy = project(world, frame["K"], frame["w2c"], frame["dist_coeffs"]).T
+        text_xy = np.rint(xy[:, 1]).astype(int)
+        frame["sift_mask"] = np.zeros(image.shape[:2], np.uint8)
+        frame["sift_mask"][text_xy[1], text_xy[0]] = 1
+        frame["bbox"] = [*xy[:, 0], *xy[:, 0]]
+        points = np.vstack((xy, [1., .95, .6, .9, .3, .5, .2]))
+        desc = np.eye(256, 7)
+        features = prepare_superpoint_features(frame, points, desc, max_keypoints=2)
+        self.assertEqual(features["feature_type"], "superpoint")
+        np.testing.assert_allclose(features["keypoints"], xy[:, [3, 2]].T, atol=1.e-4)
+        np.testing.assert_array_equal(features["descriptors"], desc[:, [3, 2]].T)
+        empty = prepare_superpoint_features(frame, np.empty((3, 0)), None)
+        self.assertEqual(empty["descriptors"].shape, (0, 256))
+
+    @unittest.skipUnless(find_spec("torch"), "local feature matching uses torch")
+    def test_geometric_extraction_filters_centers_and_carries_policy_without_color(self):
+        from unittest.mock import Mock
+        from joinestimate import extract_masked_superpoint_features, prepare_superpoint_features
+        from joinestimate.matching import match_spatial_frames as spatial
+
+        row = make_inputs()[0][0]
+        row["image_bgr"][:] = (80, 80, 80)
+        field = np.zeros(row["image_bgr"].shape[:2], bool)
+        field[70:200, 50:300] = True
+        row["bbox"] = [100, 100, 110, 110]
+        row["sift_mask"] = np.zeros_like(field)
+        row["sift_mask"][100, 130] = True
+        points = np.array([[40., 106., 130., 160.], [100.]*4, [1., .99, .98, .97]])
+        descriptors = np.eye(256, 4)
+        frontend = Mock()
+        frontend.run.return_value = points, descriptors, None
+        options = dict(pitch_raster="projected", require_color_support=False, pitch_length_m=104., pitch_width_m=65.)
+        with patch.object(spatial, "grass_or_white_support", side_effect=AssertionError("unexpected color mask")), \
+                patch.object(spatial, "projected_pitch_mask", return_value=field) as project_mask:
+            live = extract_masked_superpoint_features(row, frontend, blacken_occlusions=False, pitch_margin_px=16,
+                                                       max_keypoints=1, **options)
+            cached = prepare_superpoint_features(row, points, descriptors, max_keypoints=1, **options)
+        self.assertEqual(project_mask.call_args.kwargs, dict(length_m=104., width_m=65.))
+        for features in (live, cached):
+            self.assertEqual(features["pitch_filter"], options)
+            np.testing.assert_array_equal(features["keypoints"], [[160., 100.]])
+        gray, = frontend.run.call_args.args
+        self.assertEqual(gray[100, 40], 80)  # outside the original field, inside the texture band
+        self.assertEqual(gray[100, 20], 0)
+        self.assertEqual(gray[100, 106], 80)  # an occlusion is still excluded from the returned centers
+
+    @unittest.skipUnless(find_spec("torch"), "local feature matching uses torch")
+    def test_template_context_applies_occlusions_and_original_pitch_before_cap(self):
+        from unittest.mock import Mock
+        from joinestimate import extract_masked_superpoint_features, prepare_superpoint_features
+        from joinestimate.matching import match_spatial_frames as spatial
+
+        row = make_inputs()[0][0]
+        row["image_bgr"][:] = (72, 72, 72)
+        row["bbox"] = []
+        row["sift_mask"] = np.zeros(row["image_bgr"].shape[:2], np.uint8)
+        options = dict(pitch_raster="projected", require_color_support=False, pitch_length_m=104., pitch_width_m=65.)
+        field = spatial.projected_pitch_mask(row, row["sift_mask"].shape, length_m=104., width_m=65.)
+        inside = np.argwhere(field)[::max(1, np.count_nonzero(field)//8)]
+        outside = np.argwhere(~field)[0]
+        self.assertGreaterEqual(len(inside), 4)
+        row["sift_mask"][tuple(inside[0])] = 1
+        xy = np.array([outside, inside[0], inside[2], inside[3]])[:, ::-1]
+        points = np.vstack([xy.T, [1., .99, .82, .75]])
+        desc = np.eye(256, 4)
+        frontend = Mock()
+        frontend.run.return_value = points, desc, None
+        dense = prepare_superpoint_features(row, points, desc, max_keypoints=1, **options)
+        with patch.object(spatial, "projected_pitch_context_mask", return_value=np.ones_like(field)) as context, \
+                patch.object(spatial, "projected_pitch_mask", side_effect=AssertionError("dense second raster")):
+            result = extract_masked_superpoint_features(row, frontend, max_keypoints=1, blacken_occlusions=False,
+                        pitch_context_method="projected_template", pitch_margin_px=32, **options)
+        self.assertEqual(context.call_args.kwargs, dict(length_m=104., width_m=65., margin_px=32))
+        self.assertEqual(result["pitch_filter"], dense["pitch_filter"])
+        np.testing.assert_array_equal(result["keypoints"], xy[2:3])
+        for k in ("keypoints", "descriptors", "keypoint_scores"):
+            np.testing.assert_array_equal(result[k], dense[k])
+        gray, = frontend.run.call_args.args
+        self.assertEqual(gray[tuple(outside)], 72)
+        self.assertEqual(gray[tuple(inside[0])], 72)
+        with self.assertRaisesRegex(ValueError, "pitch_context_method"):
+            extract_masked_superpoint_features(row, frontend, pitch_context_method="invalid")
+
+    @unittest.skipUnless(find_spec("torch"), "local feature matching uses torch")
+    def test_color_support_preserves_signed_color_differences_and_neighborhood_threshold(self):
+        from joinestimate.matching.match_spatial_frames import grass_or_white_support
+        rng = np.random.default_rng(7159)
+        image = rng.integers(0, 256, (96, 130, 3), dtype=np.uint8)
+        image[rng.random(image.shape[:2]) < .58] = [50, 130, 80]
+        b, g, r = cv2.split(image.astype(np.int16))
+        grass = (g-b >= 12) & (g-r >= -3) & (r-b >= 5)
+        mn = np.minimum(np.minimum(b, g), r)
+        white = (mn >= 110) & (np.maximum.reduce([b, g, r]) - mn < 35)
+        reference = (cv2.blur(grass.astype(np.float32), (31, 31)) >= .65) & (grass | white)
+        np.testing.assert_array_equal(grass_or_white_support(image), reference)
+
+    @unittest.skipUnless(find_spec("torch"), "local feature matching uses torch")
+    def test_black_input_and_output_share_occlusions_but_keep_pitch_texture(self):
+        from unittest.mock import Mock
+        from joinestimate import extract_masked_superpoint_features
+        from joinestimate.matching import match_spatial_frames
+
+        frame = make_inputs()[0][0]
+        image = frame["image_bgr"]
+        image[:] = (40, 135, 65)
+        image[120, 175] = (22, 22, 22)
+        original = image.copy()
+        field = np.ones(image.shape[:2], dtype=bool)
+        field[:, :25] = False
+        frame["bbox"] = [70, 116, 80, 124]
+        frame["sift_mask"] = np.zeros(field.shape, np.uint8)
+        frame["sift_mask"][120, 140] = 255
+        points = np.array([[10, 64, 140, 175, 200], [120] * 5, [1., .9, .8, .7, .6]])
+        frontend = Mock()
+        frontend.run.return_value = (points, np.eye(256, 5), None)
+        original_gray = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY)
+        for options in ({}, {"blacken_occlusions": False}):
+            with self.subTest(options=options), patch.object(match_spatial_frames, "visible_pitch_mask", return_value=field):
+                features = extract_masked_superpoint_features(frame, frontend, max_keypoints=1, **options)
+                detector_input, = frontend.run.call_args.args
+                expected = original_gray.copy()
+                expected[:, :25] = 0
+                if options.get("blacken_occlusions", True):
+                    expected[109:132, 63:88] = 0  # bbox padded by seven pixels
+                    expected[120, 140] = 0
+                np.testing.assert_array_equal(detector_input, expected)
+                np.testing.assert_array_equal(features["keypoints"], [[200, 120]])
+                np.testing.assert_array_equal(features["descriptors"], np.eye(256, 5)[:, [4]].T)
+        np.testing.assert_array_equal(frame["image_bgr"], original)
+
+    @unittest.skipUnless(find_spec("torch"), "local feature matching uses torch")
+    def test_margin_keeps_context_but_excludes_exterior_points_before_cap(self):
+        from unittest.mock import Mock
+        from joinestimate import extract_masked_superpoint_features
+        from joinestimate.matching import match_spatial_frames as spatial
+
+        frame = make_inputs()[0][0]
+        image = frame["image_bgr"]
+        image[:] = (40, 135, 65)
+        field = np.zeros(image.shape[:2], dtype=bool)
+        field[100:140, 100:160] = True
+        frame["sift_mask"] = np.zeros_like(field)
+        frame["sift_mask"][120, 110] = True
+        points = np.array([[97, 110, 125], [96, 120, 120], [.99, .96, .8]])
+        frontend = Mock()
+        frontend.run.return_value = (points, np.eye(256, 3), None)
+        with patch.object(spatial, "visible_pitch_mask", return_value=field):
+            features = extract_masked_superpoint_features(frame, frontend, max_keypoints=1,
+                                                          blacken_occlusions=False, pitch_margin_px=5)
+        gray, = frontend.run.call_args.args
+        self.assertGreater(gray[96, 97], 0)  # 3-4-5 offset from the pitch corner
+        self.assertEqual(gray[96, 96], 0)
+        self.assertGreater(gray[120, 110], 0)
+        np.testing.assert_array_equal(features["keypoints"], [[125, 120]])
+        np.testing.assert_array_equal(features["descriptors"], np.eye(256, 3)[:, [2]].T)
+        for invalid in (-1, True, 1.5):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "pitch_margin_px"):
+                spatial.pitch_context_mask(field, invalid)
+        for uniform in (np.ones_like(field), np.zeros_like(field)):
+            np.testing.assert_array_equal(spatial.pitch_context_mask(uniform, 32), uniform)
+
+    @unittest.skipUnless(find_spec("torch"), "local feature matching uses torch")
+    def test_context_band_matches_euclidean_distance_at_corners_gaps_and_frame_edges(self):
+        from joinestimate.matching.match_spatial_frames import pitch_context_mask
+        grid = np.random.default_rng(193).random((7, 11)) > .6
+        field = grid.repeat(8, axis=0).repeat(8, axis=1)
+        field[3, 0] = True
+        field[25:41, 30:59] = False
+        field[-12:, -1] = True
+        distance = cv2.distanceTransform((~field).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+        for radius in (0, 1, 5, 16, 32, 65, 250):
+            with self.subTest(radius=radius):
+                np.testing.assert_array_equal(pitch_context_mask(field, radius), distance <= radius)
 
     def test_standalone_requires_cached_features_even_without_global_points(self):
         frames, _, _ = make_inputs()

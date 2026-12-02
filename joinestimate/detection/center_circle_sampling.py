@@ -99,7 +99,7 @@ def _edge_probes(segments):
 
 def visible_circle_samples(
     image, segments, prior, boxes, valid_mask, density, minimum, maximum, search_width,
-    *, box_front=None,
+    *, box_front=None, paint_peak=_paint_peak,
 ):
     """Measure stripe centers on locally verified segments. The camera prior only gates identity."""
     empty = np.empty((0, 2), dtype=np.float64)
@@ -154,7 +154,7 @@ def visible_circle_samples(
             if not valid_patch:
                 continue
             profiles = np.median(scan.reshape(3, 3, len(_NORMAL), 3), axis=1)
-            peaks = [_paint_peak(profile) for profile in profiles]
+            peaks = [paint_peak(profile) for profile in profiles]
             if any(peak is None for peak in peaks):
                 continue
             offsets, contrast = np.asarray(peaks).T

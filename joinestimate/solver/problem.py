@@ -6,6 +6,8 @@ from scipy.sparse import csr_matrix
 
 from .. import utils
 from ..geometry.pitch_geometry import PENALTY_ARC_LABELS
+from ..geometry.paint_observations import float64_paint_frames
+from ..geometry.distortion_curve import distortion_abscissa, validate_distortion_variable
 from .observations import loc_reproj_error
 
 
@@ -29,7 +31,7 @@ def marking_layout(label):
 
 
 def residual_row_structure(kwargs):
-    """Describe the exact row order in utils.loss_func_offline for this experiment."""
+    """Describe the exact row order in utils.loss_func_offline for the sparse PTZ solver."""
     camera = kwargs["camera_params_init"]
     tripod = kwargs["tripod_params_init"]
     shared_width = tripod.size + kwargs["distort_params_init"].size
@@ -43,10 +45,10 @@ def residual_row_structure(kwargs):
             kind, geometry, components = marking_layout(label)
             if item["2d_pts"] is not None and item[geometry] is not None:
                 blocks.append((kind, components * len(item["2d_pts"]), [index]))
-    # All measurement blocks can depend on every shared parameter. The final
-    # roll penalty depends only on roll; this dataset has a four-element tripod.
+    # All measurement blocks can depend on every shared parameter. The final roll
+    # penalty depends only on the fourth element of the tripod vector.
     if tripod.shape != (4,) or camera.shape[1] != 3:
-        raise ValueError("This benchmark expects the offline four-parameter tripod and three PTZ parameters.")
+        raise ValueError("The sparse PTZ solver expects the offline four-parameter tripod and three PTZ parameters.")
     if kwargs.get("update_tripod_params", True):
         blocks.append(("roll", 1, []))
         if kwargs.get("tripod_prior") is not None:
@@ -74,8 +76,12 @@ def residual_row_structure(kwargs):
 class OfflineProblem:
     def __init__(self, saved):
         self.kwargs = saved["estimate_kwargs"].copy()
+        self.distortion_variable = validate_distortion_variable(
+            self.kwargs.get("distortion_variable", "focal_over_height"))
         for name in ("max_nfev", "verbose", "online"):
             self.kwargs.pop(name, None)
+        if "paired_lines_lst" in self.kwargs:
+            self.kwargs["paired_lines_lst"] = float64_paint_frames(self.kwargs["paired_lines_lst"])
         self.frame_ids = saved["frame_ids"]
         self.camera = self.kwargs["camera_params_init"]
         self.tripod = self.kwargs["tripod_params_init"]
@@ -103,7 +109,8 @@ class OfflineProblem:
         camera = state[:cam_end].reshape(self.camera.shape)
         tripod = state[cam_end:tripod_end]
         distortion = state[tripod_end:].reshape(self.distortion.shape)
-        parsed = [utils.parse_params(self.kwargs["resolution"], row, tripod, distortion) for row in camera]
+        parsed = [utils.parse_params(self.kwargs["resolution"], row, tripod, distortion,
+                                    distortion_variable=self.distortion_variable) for row in camera]
         return camera, tripod, distortion, tuple(zip(*parsed))
 
     def metrics(self, x):
@@ -120,6 +127,7 @@ class OfflineProblem:
             "local_rotation_only_px": float(loc_reproj_error(
                 self.kwargs["loc_matching_dict"] or {}, Ks, poses, dcs, rotation_only=True)),
             "tripod": tripod.tolist(), "distortion_polynomial": distortion.tolist(),
+            "distortion_variable": self.distortion_variable,
             "focal_range_px": [float(min(K[0, 0] for K in Ks)), float(max(K[0, 0] for K in Ks))],
             "k1_range": [float(min(dc[0] for dc in dcs)), float(max(dc[0] for dc in dcs))],
         }
@@ -127,7 +135,7 @@ class OfflineProblem:
 
 def nodal_distortion(problem):
     """Express k1 by its values across the observed zooms; polynomial degree stays fixed."""
-    focal_units = .5 / np.tan(.5 * problem.camera[:, 0])
+    focal_units = distortion_abscissa(problem.camera[:, 0], problem.distortion_variable)
     degree = problem.distortion.shape[1] - 1
     if not problem.kwargs.get("update_distort_params", True):
         raise ValueError("Nodal distortion coordinates require an optimizable distortion polynomial.")

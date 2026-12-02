@@ -1,26 +1,30 @@
-# joinestimate 维护与集成
+# joinestimate 开发与发布
 
-本文件适用于当前目录。先阅读 [集成契约](docs/INTEGRATION.md)。系统内存调用从 [运行包接口](joinestimate/calibration_api.py) 跟踪。磁盘实验与历史缓存回放从 [run_two_stage.py](analysis/run_two_stage.py) 跟踪。
+业务运行包是内层的 [joinestimate/](joinestimate/)。从包入口导入公共函数和结果类型，包内一律使用相对导入，包括子进程入口和按需加载的模块。宿主可整体复制、改名或作为 Git 子模块引用。按职责定位代码，公开类型、字段、单位及可选依赖详见[接入契约](docs/INTEGRATION.md)。
 
-| 改动位置 | 首先检查 |
+| 任务 | 入口 |
 |---|---|
-| 宿主接口、输入类型、相机和实际观测返回 | [calibration_api.py](joinestimate/calibration_api.py)、[内存接口测试](tests/test_memory_calibration.py)、[接入契约](docs/INTEGRATION.md) |
-| 光轴近邻、球场重叠、遮挡和匹配图合并 | [matching](joinestimate/matching/) |
-| PTZ、投反投影和球场坐标 | [utils.py](joinestimate/utils.py)、[geometry](joinestimate/geometry/) |
-| 共享长宽、角点和直线/圆弧残差、局部求导 | [solver](joinestimate/solver/)，从 `shared_pitch_width.fit` 和 `problem.OfflineProblem` 跟踪 |
-| 两阶段之间的全局点与 SIFT 权重、同名白线交点核查 | [stage1_consensus.py](joinestimate/solver/stage1_consensus.py)、[专项测试](tests/test_stage1_consensus.py)。使用一阶段结果、本次检测的白漆、原图遮罩和复核 ID。调整默认阈值时，核对留出白漆、跨帧传递和互补抽样，并同步接入文档与部署包。 |
-| 白线检测、遮挡、漆心采样和并行执行 | [soccer_lsd.py](joinestimate/soccer_lsd.py)、[detection](joinestimate/detection/) |
-| 二阶段 T/L 地标的自动保留、二维替换、单线法向和画外剔除 | [图像证据](joinestimate/detection/auto_junctions.py)、[逐帧安装和审计](joinestimate/solver/junction_observations.py)。判定只依赖宿主内存输入和一阶段几何。更改规则时用原始图像和独立留出测点复核，并在全局残差、局部雅可比、观测导出三处核对法向语义。 |
-| 按帧号组装 SIFT 观测和权重、从初始相机求 PTZ | [运行包共享观测函数](joinestimate/solver/observations.py)，供内存接口与离线工具共用 |
-| 文件输入、快照和缓存 | [joint_refine_estimate.py](joinestimate/joint_refine_estimate.py)、[快照源码清单](joinestimate/sources.py)、[缓存](joinestimate/solver/calibration_cache.py) |
-| 逐帧复核与性能实验 | [viz_compare_frames.py](viz_compare_frames.py)、[专题索引](analysis/README.md) |
+| 调整公开接口、帧验证、结果字段 | [两阶段编排](joinestimate/calibration_api.py)、[帧和结果类型](joinestimate/frames.py)、[内存接口回归](tests/integration/test_memory_calibration.py) |
+| 提取局部特征、构建匹配图 | [内存提点与匹配](joinestimate/matching/keyframes.py)、[光轴近邻](joinestimate/matching/match_frames.py)、[视角重叠](joinestimate/matching/match_spatial_frames.py)、[接口说明](docs/integration/LOCAL_FEATURES.md) |
+| 定位场线、检测和采集原图白漆 | [SoccerLSD](joinestimate/soccer_lsd.py)、[可见段采样及并行检测](joinestimate/detection/)、[精度规则](docs/models/PAINT_PRECISION.md) |
+| 修改坐标、场地模型、畸变曲线 | [geometry/](joinestimate/geometry/)、[曲线变量](docs/models/DISTORTION_VARIABLE.md)、[镜头正则化](docs/models/LENS_REGULARIZATION.md) |
+| 调整残差、稀疏求导和共享参数 | [solver/](joinestimate/solver/)，从 `shared_pitch_width.fit`、`problem.OfflineProblem` 和 `observations` 跟踪 |
+| 阶段间筛查与 T/L 白线交点复核 | [点权重](joinestimate/solver/stage1_consensus.py)、[像素判定](joinestimate/detection/auto_junctions.py)、[二阶段组装](joinestimate/solver/junction_observations.py) |
+| 录像采样和关键帧扩充 | [video_sampling/](joinestimate/video_sampling/)、[接入与恢复签名](docs/integration/VIDEO_SAMPLING.md) |
+| 逐帧图库、文件输入、快照和缓存 | [可视化](joinestimate/visualization/)、[文件入口](joinestimate/joint_refine_estimate.py)、[源码清单](joinestimate/sources.py)、[缓存](joinestimate/solver/calibration_cache.py) |
+| 维护旧版宿主队列、共享内存和渲染工具 | [兼容实现](joinestimate/compat/)，旧 `utils` 名字按需解析。投反投影用 [geometry/projection.py](joinestimate/geometry/projection.py)。 |
+| 性能、比赛专项分析、历史脚本或测试 | [实验索引](analysis/README.md)、[测试索引](tests/README.md)、[离线复现](docs/experiments/FILE_REPLAY.md) |
 
-仓库内层的 `joinestimate/` 是可整体复制、改名的业务运行包。包内模块之间用显式相对导入，含按需导入、工作进程入口和可视化。第三方依赖使用各自的正常包名。包资源相对于所属模块或包解析。通过公开包入口或同包子模块调用；仓库根的兼容入口保留已有离线导入与 CLI。修改运行包后，从仓库根用 `python online_integration/build_bundle.py` 重建源码 ZIP，部署包直接收录运行包源文件。[打包入口](online_integration/build_bundle.py)
+## 保持运行边界
 
-可复用的逻辑放入对应的运行子包，比赛专用诊断、探针、图库和实验报告放入 `analysis/` 对应专题目录。读取历史快照时，以快照自己的哈希、相对路径和源码为准。
+- 运行包仅依赖本包和声明的第三方依赖。比赛脚本、性能分析和临时可视化归入 `analysis/` 的对应主题。仓库顶层的历史模块及文件 CLI 继续服务旧调用方。外部检测器、权重和渲染器由宿主提供。
+- 内存输入始终按原帧 ID 对齐。宿主在调用完成前持有帧、BGR 原图、地标与遮罩。检测进程按帧号设种子，结果按输入序回收，图像在送入 SoccerLSD 前转换为 RGB。整场录像拓展使用统一的零基录像帧号、兼容的描述子及同一遮罩回放约定。
+- 位置、场地长宽及左右罚球弧偏移使用米，PTZ 三元组使用弧度，机位 roll 使用度。对所有帧在同一坐标系内更新地标、场线与广告。镜头系数与变量标签一起保存；无标签历史模型使用 `focal_over_height`，`fovy_rad` 指完整垂直视场角。
+- 白漆点 `2d_pts` 在检测完成和旧求解输入边界复制为 CPU float64。坐标在带畸变原图；临时检测或 OpenCV remap 使用的 float32 独立处理。复核数值导数时固定全部观测和乘数，比较局部与全量差分。
+- 残差改动同时检查两方向局部点顺序、按行权重、稀疏依赖及参数扰动内的相机缓存。阶段间筛查只读取一阶段相机、本次检测、遮挡及复核 ID。T/L 法向语义同时体现在残差、雅可比与导出中。对底层可选镜头正则项，分别核对解析雅可比、逆映射覆盖、域内极值和独立代价，以独立观测验证先验强度。
 
-改变残差布局时同步更新稀疏依赖、行权重和两方向的 SIFT 排序；按帧索引可以缓存，射线和相机矩阵只在当前参数状态内复用。球场长宽和畸变要在所有投影路径中使用相同约定。检测进程按帧号设种子，回收结果按输入帧序。采样坐标保留在原始图像，图像读取是 BGR，进入 SoccerLSD 前转换 RGB。
+## 验证和发布
 
-宿主输入按原视频 ID 关联。内存接口复用 `fit`、`stage2_problem` 和同一检测器，匹配和检测均直接消费上游的数组。对外契约变更须同步更改类型、集成说明及渲染消费示例。验收用相同的复核角点、遮罩和残差权重，对照已有匹配与缓存 SIFT 两种输入。比对点对坐标和权重、按线采样点、两阶段迭代、最终参数和物理地标坐标。宿主在调用结束前保留输入所有权。
-
-常规回归从项目根目录运行 `python -m unittest discover -s tests -v`。修改性能路径时另做相同输入和资源条件下的两组完整复跑，分别报告求解、检测墙钟和总墙钟。有观测变化时，用同一组可见漆心比较两个结果。源码快照新增依赖时一并检查各实验的 prepare 清单和导入隔离。发布提交只携带源码、测试、说明和必要配置，比赛数据、求解缓存及本机运行产物留在数据目录。
+1. 仓库根运行 `python -m unittest discover -s tests -v`。导入路径变动要覆盖独立包、改名嵌入、整仓子模块和 Windows spawn。API 变动需同步更新接入文档、导出格式及宿主示例。
+2. 涉及数值行为时，用相同初始化、图像、遮罩、全局点和局部匹配对照两个阶段的帧序、样点、乘数、迭代与解。观测变化时比较同一组原图留出漆心、跨帧误差和共享参数。性能路径另用正常初值和机位扰动各跑一次，区分提点匹配、两次求解、白线检测和 API 总墙钟。
+3. 用 `python online_integration/build_bundle.py` 重建源码部署 ZIP，核对成员与工作树。修改源码快照依赖时检查实验 prepare 清单；读取旧快照按其自身的哈希与路径。发布源码、测试、文档及部署 ZIP，比赛原图、权重、缓存和结果留在数据目录。[打包工具](online_integration/build_bundle.py)

@@ -237,6 +237,9 @@ article,.chart{{background:white;padding:18px 22px;border:1px solid #dce3e8;bord
     roi_source = 'roi_validation/source/analysis/performance/validate_roi_crop.py'
     if (root / roi_source).is_file():
         page = page.replace('roi_validation/source/analysis/validate_roi_crop.py', roi_source)
+    crop_test = 'roi_validation/source/tests/detection/test_rotated_crop.py'
+    if (root / crop_test).is_file():
+        page = page.replace('roi_validation/source/tests/test_rotated_crop.py', crop_test)
     target=root/'index.html'
     target.write_text(page,encoding='utf-8')
     script_copy=root/'report_runtime_optimization.py'

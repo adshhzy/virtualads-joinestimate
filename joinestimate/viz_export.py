@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from .geometry.pitch_geometry import PITCH_GEOMETRY_VERSION
+from .geometry.distortion_curve import validate_distortion_variable
 
 
 ARCHIVE_NAME = "calibration_viz.zip"
@@ -28,6 +29,11 @@ def write_viz_export(export_dir, batch, initial, warm, result):
     """Publish metadata and native PNGs together, leaving an earlier export intact on failure."""
     original = initial["estimate_kwargs"]
     solve = warm["estimate_kwargs"]
+    initial_variable = validate_distortion_variable(original.get("distortion_variable", "focal_over_height"))
+    final_variable = validate_distortion_variable(solve.get("distortion_variable", "focal_over_height"))
+    for report, variable in ((result.stage1, initial_variable), (result.stage2, final_variable)):
+        if report.get("distortion_variable", variable) != variable:
+            raise ValueError("Visualization coefficients and solver report use different distortion variables")
     global_points = solve["gb_matching_dict"]
     frame_ids = warm["frame_ids"]
     frames = []
@@ -62,9 +68,11 @@ def write_viz_export(export_dir, batch, initial, warm, result):
                     initial_model=dict(width_m=options["width_m"], length_m=options["length_m"],
                                        pitch_geometry_version=PITCH_GEOMETRY_VERSION,
                                        tripod_params=original["tripod_params_init"],
-                                       distort_params=original["distort_params_init"]),
+                                       distort_params=original["distort_params_init"],
+                                       distortion_variable=initial_variable),
                     final_model=dict(**result.pitch.as_model(),
-                                     tripod_params=result.tripod_params, distort_params=result.distort_params))
+                                     tripod_params=result.tripod_params, distort_params=result.distort_params,
+                                     distortion_variable=final_variable))
 
     folder = Path(export_dir)
     folder.mkdir(parents=True, exist_ok=True)
@@ -82,3 +90,22 @@ def write_viz_export(export_dir, batch, initial, warm, result):
         os.replace(stage.name, folder / ARCHIVE_NAME)
     finally:
         Path(stage.name).unlink(missing_ok=True)
+
+
+def _export_and_render(export_dir, visualization_dir, batch, saved, warm, result):
+    """Use a temporary snapshot when only the gallery is requested."""
+    from time import perf_counter
+    from contextlib import nullcontext
+    from tempfile import TemporaryDirectory
+
+    snapshot = nullcontext(export_dir) if export_dir is not None else TemporaryDirectory()
+    with snapshot as directory:
+        export_start = perf_counter()
+        write_viz_export(directory, batch, saved, warm, result)
+        result.timing["export_seconds"] = perf_counter() - export_start
+        if visualization_dir is not None:
+            from .visualization.render_joint_frames import render_exported_frames
+
+            render_start = perf_counter()
+            render_exported_frames(directory, visualization_dir)
+            result.timing["visualization_seconds"] = perf_counter() - render_start

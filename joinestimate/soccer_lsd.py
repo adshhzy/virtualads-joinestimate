@@ -1,7 +1,6 @@
-import os
+"""Sample visible soccer pitch markings from native RGB images and a calibrated camera."""
 import numpy as np
 import cv2
-from tqdm import tqdm
 import math
 from collections import defaultdict
 
@@ -14,108 +13,10 @@ import shapely.affinity
 
 from .detection.center_circle_sampling import visible_circle_samples
 from .detection.lower_line_sampling import LOWER_LINES, TOUCHLINE, measured_lower_line
+from .detection.ordinary_line_sampling import distorted_visible_curves, measure_visible_line
 from .geometry.pitch_result import NOMINAL_CIRCLES, arc_angles
-
-
-def undistort_2d_points(pts2d, K, dist_coeffs):
-    if (dist_coeffs is None) or (len(dist_coeffs) == 0):
-        return pts2d
-    elif len(dist_coeffs) == 1:
-        dist_coeffs = np.array([dist_coeffs[0], 0, 0, 0, 0], dtype=np.float64)
-    elif len(dist_coeffs) == 2:
-        dist_coeffs = np.array([dist_coeffs[0], dist_coeffs[1], 0, 0, 0], dtype=np.float64)
-    elif len(dist_coeffs) == 3:
-        dist_coeffs = np.array([dist_coeffs[0], dist_coeffs[1], dist_coeffs[2], 0, 0], dtype=np.float64)
-    elif len(dist_coeffs) == 4:
-        dist_coeffs = np.array([dist_coeffs[0], dist_coeffs[1], dist_coeffs[2], dist_coeffs[3], 0], dtype=np.float64)
-    elif len(dist_coeffs) == 5:
-        dist_coeffs = np.array([dist_coeffs[0], dist_coeffs[1], dist_coeffs[2], dist_coeffs[3], dist_coeffs[4]], dtype=np.float64)
-    else:
-        raise NotImplementedError
-
-    pts2d_undistorted = cv2.undistortPoints(pts2d[:,None,:], K, dist_coeffs, None, K)
-    pts2d_undistorted = pts2d_undistorted[:,0,:]
-    return pts2d_undistorted
-
-
-def unproject(pi, K, w2c, dist_coeffs, grounding=False):
-    K_inv = np.linalg.inv(K)
-    c2w = np.linalg.inv(w2c)
-    Rc2w, tc2w = c2w[:3, :3], c2w[:3, 3:]
-
-    # undistort
-    pi_undistort = undistort_2d_points(pi, K, dist_coeffs)
-
-    # unproject
-    # (N,3)
-    pts3d = np.concatenate((pi_undistort, np.ones((pi_undistort.shape[0], 1))), axis=-1)
-    # (3,N)
-    dir_cam = K_inv @ pts3d.T
-    dir_cam = dir_cam / np.linalg.norm(dir_cam, axis=0, keepdims=True)
-
-    # (3,N)
-    dir_world = Rc2w @ dir_cam
-
-    if grounding:
-        # ray equation for ground (z=0):
-        # (tc2w + t * Rc2w * dir_cam)[2] = 0
-        # (N)
-        t = - tc2w[2] / dir_world[2]
-        # (N,3)
-        pts3d = tc2w + t * dir_world
-        pts3d = pts3d.T
-        # (N)
-        valid_mask = (dir_world[2] != 0.0) & (t > 0.0)
-    else:
-        # (N,3)
-        pts3d = tc2w + dir_world
-        pts3d = pts3d.T
-        # (N)
-        valid_mask = None
-
-    return pts3d, valid_mask
-
-
-def project(pw, K, w2c, dist_coeffs=None):
-    # world to camera
-    Rw2c    = w2c[:3,:3]
-    tw2c    = w2c[:3,3:]
-    pc      = Rw2c @ pw.T + tw2c
-    x       = pc[0] / pc[2]
-    y       = pc[1] / pc[2]
-
-    # distort
-    if (dist_coeffs is None) or (len(dist_coeffs) == 0):
-        k1, k2, p1, p2, k3 = 0., 0., 0., 0., 0.
-    elif len(dist_coeffs) == 1:
-        k1, k2, p1, p2, k3 = dist_coeffs[0], 0., 0., 0., 0.
-    elif len(dist_coeffs) == 2:
-        k1, k2, p1, p2, k3 = dist_coeffs[0], dist_coeffs[1], 0., 0., 0.
-    elif len(dist_coeffs) == 3:
-        k1, k2, p1, p2, k3 = dist_coeffs[0], dist_coeffs[1], dist_coeffs[2], 0., 0.
-    elif len(dist_coeffs) == 4:
-        k1, k2, p1, p2, k3 = dist_coeffs[0], dist_coeffs[1], dist_coeffs[2], dist_coeffs[3], 0.
-    elif len(dist_coeffs) == 5:
-        k1, k2, p1, p2, k3 = dist_coeffs[0], dist_coeffs[1], dist_coeffs[2], dist_coeffs[3], dist_coeffs[4]
-    else:
-        raise NotImplementedError
-
-    # - radial distort
-    r2 = x**2 + y**2
-    radial = 1 + k1 * r2 + k2 * r2**2 + k3 * r2**3
-    x_dist = x * radial
-    y_dist = y * radial
-
-    # - tangential distort
-    x_dist += 2 * p1 * x * y + p2 * (r2 + 2 * x**2)
-    y_dist += p1 * (r2 + 2 * y**2) + 2 * p2 * x * y
-
-    # camera to image
-    fx, fy, cx, cy = K[0,0], K[1,1], K[0,2], K[1,2]
-    u = fx * x_dist + cx
-    v = fy * y_dist + cy
-
-    return np.stack([u,v], axis=-1)
+from .geometry.paint_observations import float64_paint_frame
+from .geometry.projection import project, undistort_2d_points, unproject
 
 
 class RotatedRect:
@@ -154,10 +55,14 @@ class SoccerLSD:
         max_line_reproj_dev=9.0,       # 线可信度: 检测点到3D线粗投影的中位垂直偏差(px)上限
         min_line_coverage=0.35,        # 线可信度: 检测点沿投影线方向的有效跨度覆盖率下限(0~1), 遮挡/破损线会低于此
         lower_sampling="coherent",
+        ordinary_sampling="distorted_visible",
     ):
         if lower_sampling not in ("coherent", "legacy"):
             raise ValueError("lower_sampling must be coherent or legacy")
+        if ordinary_sampling not in ("distorted_visible", "legacy"):
+            raise ValueError("ordinary_sampling must be distorted_visible or legacy")
         self.lower_sampling = lower_sampling
+        self.ordinary_sampling = ordinary_sampling
         # line_names = {
         #     'Side line top',
         #     # 'Side line left',
@@ -1121,7 +1026,7 @@ class SoccerLSD:
         return {"2d_pts": points, "selected_points": support, "3d_circle": (center, radius)}
 
     def fusion_and_fit(self, line_dict, K, w2c, valid_box, dist_coeffs=None,
-                       image=None, boxes=None, valid_mask=None):
+                       image=None, boxes=None, valid_mask=None, *, include_lower=True):
         fusion_names = self.effective_line_name_prefix
         fusion_points_dict = defaultdict(list)
         for line_name, pdict in line_dict.items():
@@ -1172,7 +1077,7 @@ class SoccerLSD:
             if 'circle' in lname:
                 fusion_dict[lname]['3d_circle'] = self.circle_dict_3d[lname]
 
-        if self.lower_sampling == 'coherent' and image is not None:
+        if include_lower and self.lower_sampling == 'coherent' and image is not None:
             for lname in LOWER_LINES:
                 measurement = self._lower_measurements(lname, line_dict, image, K, w2c, dist_coeffs, boxes, valid_mask)
                 if measurement is not None:
@@ -1263,15 +1168,19 @@ class SoccerLSD:
         if coverage < self.min_line_coverage:
             return False
         return True
-    def __call__(self, image, K, w2c, dist_coeffs, invalid_bbox_lst=None, valid_mask=None,
-                 *, arc_exclusion_mask=None):
-        ret_dict = {}
-        boxes = None if invalid_bbox_lst is None else np.asarray(invalid_bbox_lst).reshape(-1, 4)
+    @property
+    def ordinary_line_labels(self):
+        """Straight markings outside the dedicated lower-line detector."""
+        return tuple(label for label in self.effective_line_name_prefix
+                     if label not in LOWER_LINES and "circle" not in label)
 
-        for lname in self.line_names:
+    def _measure_legacy_segments(self, names, image, K, w2c, dist_coeffs, boxes, valid_mask):
+        ret_dict = {}
+        for lname in names:
             line3d = self.lines_dict_3d[lname]
             # print(lname)
-            line2d, line2d_ori, line2d_proj = self._lsd_ocv_backend(image, line3d, K, w2c, dist_coeffs, lname, invalid_bbox_lst, valid_mask)
+            line2d, line2d_ori, line2d_proj = self._lsd_ocv_backend(
+                image, line3d, K, w2c, dist_coeffs, lname, boxes, valid_mask)
 
             if line2d is not None:
                 line2d_pts = self._line_sampling(line2d)
@@ -1294,6 +1203,63 @@ class SoccerLSD:
                 '2d_pts': line2d_pts,
                 'prj_line': line2d_proj
             }
+        return ret_dict
+
+    def measure_ordinary_lines(self, image, K, w2c, dist_coeffs, invalid_bbox_lst=None,
+                               valid_mask=None, *, ordinary_exclusion_mask=None):
+        """Measure ordinary straight paint from an original uint8 RGB frame."""
+        boxes = None if invalid_bbox_lst is None else np.asarray(invalid_bbox_lst).reshape(-1, 4)
+        h, w = image.shape[:2]
+        if self.ordinary_sampling == "legacy":
+            names = [name for name in self.line_names if name.rsplit(" ", 1)[0] in self.ordinary_line_labels]
+            segments = self._measure_legacy_segments(names, image, K, w2c, dist_coeffs, boxes, valid_mask)
+            marks = self.fusion_and_fit(segments, K, w2c, (0, 0, w, h), dist_coeffs,
+                                        image, boxes, valid_mask, include_lower=False)
+            result = {label: mark for label, mark in marks.items()
+                      if self._line_reliable(label, mark, K, w2c, dist_coeffs, w, h)}
+            return float64_paint_frame(result)
+        allowed = valid_mask
+        if ordinary_exclusion_mask is not None:
+            blocked = np.asarray(ordinary_exclusion_mask)
+            if blocked.shape != image.shape[:2]:
+                raise ValueError("ordinary_exclusion_mask must match the original image shape")
+            allowed = blocked == 0
+            if valid_mask is not None:
+                valid = np.asarray(valid_mask)
+                if valid.ndim not in (2, 3) or valid.shape[:2] != image.shape[:2]:
+                    raise ValueError("valid_mask must match the original image shape")
+                valid = (valid > 0) & np.isfinite(valid)
+                allowed &= np.all(valid, axis=2) if valid.ndim == 3 else valid
+        gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+        half_width = self.line_extend / 2.
+        result = {}
+        for label in self.ordinary_line_labels:
+            line = self.lines_dict_3d[label]
+            curves = distorted_visible_curves(line, K, w2c, dist_coeffs, (h, w), half_width)
+            if not curves:
+                continue
+            measure = measure_visible_line(image, gray, curves, self.line_segment_detector, boxes,
+                                           allowed, half_width, self.line_sample_density,
+                                           self.line_min_points, self.line_sample_points_max,
+                                           boundary=label.startswith("Side line "))
+            if measure is not None:
+                measure["3d_line"] = line
+                result[label] = measure
+        return result
+
+    def __call__(self, image, K, w2c, dist_coeffs, invalid_bbox_lst=None, valid_mask=None,
+                 *, arc_exclusion_mask=None, ordinary_exclusion_mask=None):
+        boxes = None if invalid_bbox_lst is None else np.asarray(invalid_bbox_lst).reshape(-1, 4)
+        if self.ordinary_sampling == "legacy":
+            names = self.line_names
+        else:
+            # Keep the previous observed box fronts as the arc exclusion guard.
+            # They are replaced below before returning the ordinary measurements.
+            guards = {"Big rect. left main", "Big rect. right main"}
+            names = [name for name in self.line_names
+                     if name.rsplit(" ", 1)[0] not in self.ordinary_line_labels
+                     or name.rsplit(" ", 1)[0] in guards]
+        ret_dict = self._measure_legacy_segments(names, image, K, w2c, dist_coeffs, boxes, valid_mask)
         y1, x1 = image.shape[:2]
         fit_dict = self.fusion_and_fit(ret_dict, K, w2c, (0, 0, x1, y1), dist_coeffs,
                                        image=image, boxes=boxes, valid_mask=valid_mask)
@@ -1314,7 +1280,13 @@ class SoccerLSD:
             arc = self._penalty_arc_measurement(label, image, K, w2c, dist_coeffs, boxes, arc_valid, fit_dict)
             if arc is not None:
                 fit_dict[label] = arc
-        return fit_dict
+        if self.ordinary_sampling != "legacy":
+            for label in self.ordinary_line_labels:
+                fit_dict.pop(label, None)
+            fit_dict.update(self.measure_ordinary_lines(
+                image, K, w2c, dist_coeffs, boxes, valid_mask,
+                ordinary_exclusion_mask=ordinary_exclusion_mask))
+        return float64_paint_frame(fit_dict)
 
     def draw_lines(self, image, lines, color=(255,0,0), thickness=1):
         for line in lines:
@@ -1341,117 +1313,3 @@ class SoccerLSD:
         pointcloud = pts3d.astype(np.float64)
         color = image.reshape(-1,3).astype(np.float64) / 255.
         return pointcloud, color
-
-
-def main0():
-    # configuration
-    video_path      = '../data/suchao/save_20min_1080p_sdr_fps25.mp4'
-    data_dict_path  = "./result_data_dict"
-    out_video_path  = 'out_lsd.mp4'
-
-    video_time_period = [18, 130]
-
-    # load video
-    video_cap = cv2.VideoCapture(video_path)
-    fps = video_cap.get(cv2.CAP_PROP_FPS)
-    test_video_time_period = [int(video_time_period[0] * fps), int(video_time_period[1] * fps)]
-
-    fourcc = cv2.VideoWriter_fourcc(*'mp4v')     # 文件为 .mp4
-    out = cv2.VideoWriter(out_video_path, fourcc, fps, (1920, 1080))
-
-    logo_mask_crop = cv2.imread('../data/suchao/logo_mask_crop.png')/255.
-    lmc_h, lmc_w = logo_mask_crop.shape[:2]
-
-    for i in range(test_video_time_period[0]):
-        _, _ = video_cap.read()
-
-    # LSD
-    soccer_line_detector = SoccerLSD()
-
-    # loop
-    os.makedirs('pointcloud', exist_ok=True)
-    frame_index = 0
-    data_dict_path_list = sorted(os.listdir(data_dict_path))
-    for i in tqdm(range(int((video_time_period[1] - video_time_period[0]) * fps))):
-        frame_index += 1
-
-        # load frame
-        res, frame = video_cap.read()
-        if not res: break
-        frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-
-        ad_frame = frame.copy()
-
-        # process
-        data_dict_name = f'{frame_index:05d}.npy'
-        if data_dict_name in data_dict_path_list:
-            data_dict = np.load(os.path.join(data_dict_path, data_dict_name), allow_pickle=True).item()
-
-            print(data_dict.keys())
-            print(type(data_dict['mask_coor_list']))
-            print(type(data_dict['channel_logo_mask']))
-            # print(data_dict['mask_coor_list'][0])
-
-            if 'K' in data_dict.keys():
-                K, w2c, dist_coeffs = data_dict['K'], data_dict['w2c'], data_dict['dist_coeffs']
-
-                # pointcloud, color = SoccerLSD.image2pointcloud(ad_frame, K, w2c, dist_coeffs)
-                # trimesh.PointCloud(vertices=pointcloud, colors=color).export(f'pointcloud/{data_dict_name}.ply')
-
-                paired_lines_dict = soccer_line_detector(ad_frame, K, w2c, dist_coeffs)
-                for line_name, line_dict in paired_lines_dict.items():
-
-                    if line_dict['2d_pts'] is not None:
-                        # ad_frame = soccer_line_detector.draw_lines(ad_frame, line_dict['2d_line_ori'], color=(0,0,255))
-                        #
-                        # ad_frame = soccer_line_detector.draw_lines(ad_frame, line_dict['2d_line'])
-
-                        # ad_frame = soccer_line_detector.draw_points(ad_frame, line_dict['2d_pts'], radius=2)
-                        ad_frame = soccer_line_detector.draw_points(ad_frame, line_dict['2d_pts_ori'], color=(0,0,255), radius=2)
-
-
-                cv2.imshow('LSD Results', cv2.cvtColor(ad_frame, cv2.COLOR_RGB2BGR))
-                cv2.waitKey(10)
-
-        out.write(ad_frame.astype(np.uint8))
-
-    video_cap.release()
-    out.release()
-
-
-def main1():
-    soccer_line_detector = SoccerLSD()
-    folder_path = r'E:\Xftp_copy\clean6'
-    frame_name = '00132_3027.png' # 00065_1563   00147_6068  00118_5751  00100_5676  00046_1861 00150_2917  00094_2698  00127_5871  00004_5108  00111_4632  00104_2632 00139_5915  00109_5732 00063_2112
-    frame = cv2.imread(os.path.join(folder_path, 'warmup_frames_ori', frame_name))  # 00065_1563   00147_6068  00118_5751  00100_5676  00046_1861 00150_2917
-    data_dict = np.load(os.path.join(folder_path, 'warmup_frames_dir_ransac', f'{frame_name[0:5]}.npy'), allow_pickle=True).item()
-
-    # folder_path = 'E:\Xftp_copy\direct6'
-    # frame = cv2.imread(os.path.join(folder_path, 'warmup_frames_ori', '00110_2929.png'))  # 00065_1563   00147_6068
-    # data_dict = np.load(os.path.join(folder_path, 'warmup_frames_dir', f'00110.npy'), allow_pickle=True).item()
-
-    frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    K, w2c, dist_coeffs = data_dict['K'], data_dict['w2c'], data_dict['dist_coeffs']
-
-    paired_lines_dict = soccer_line_detector(frame, K, w2c, dist_coeffs)
-    for line_name, line_dict in paired_lines_dict.items():
-        # line2d_lst = line_dict['2d_line']
-        # line2d_pts_lst = line_dict['2d_pts']
-
-        if line_dict['2d_pts'] is not None:
-            # ad_frame = soccer_line_detector.draw_lines(frame, line_dict['2d_line_ori'], color=(0, 0, 255))
-
-            # ad_frame = soccer_line_detector.draw_lines(frame, line_dict['2d_pts'])
-
-            ad_frame = soccer_line_detector.draw_points(frame, line_dict['2d_pts'], radius=2)
-            ad_frame = soccer_line_detector.draw_points(ad_frame, line_dict['2d_pts_ori'], color=(0, 0, 255), radius=2)
-            ad_frame = soccer_line_detector.draw_points(ad_frame, line_dict['selected_points'], color=(0, 255, 0), radius=1)
-            #
-            # ad_frame = soccer_line_detector.draw_lines(ad_frame, line_dict['prj_line'], color=(0, 255, 0))
-
-    cv2.imshow('LSD Results', cv2.cvtColor(ad_frame, cv2.COLOR_RGB2BGR))
-    cv2.waitKey(0)
-
-
-if __name__=='__main__':
-    main1()

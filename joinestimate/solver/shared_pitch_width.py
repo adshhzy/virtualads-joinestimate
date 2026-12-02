@@ -8,7 +8,7 @@ from time import perf_counter
 import numpy as np
 import scipy
 from scipy.optimize import least_squares
-from scipy.sparse import csr_matrix, hstack
+from scipy.sparse import csr_matrix, hstack, vstack
 
 from ..detection.lower_line_sampling import TOUCHLINE
 from ..geometry.pitch_geometry import (BOUNDARY_IDS, LENGTH_BOUNDS, LENGTH_DEPENDENT_IDS,
@@ -53,7 +53,8 @@ def frozen_near_rows(saved):
         else:
             pixel_weights = mass = np.zeros(len(points))
         camera = parse_params(kw["resolution"], kw["camera_params_init"][i], kw["tripod_params_init"],
-                              kw["distort_params_init"])
+                              kw["distort_params_init"],
+                              distortion_variable=kw.get("distortion_variable", "focal_over_height"))
         grad = []
         valid = np.ones(len(points), dtype=bool)
         for direction in np.eye(2):
@@ -287,7 +288,7 @@ def local_row_scales(graph, weights):
 
 def fit(saved, mode="joint", width_m=68., near_weight="base", max_nfev=100, reference_rows=None,
         length_m=NOMINAL_LENGTH_M, length_mode="fixed", partial_jacobian=False,
-        estimate_penalty_arc_center_offsets=True, curve_keypoint_normals=False):
+        estimate_penalty_arc_center_offsets=True, curve_keypoint_normals=False, *, lens_regularization=None):
     if not isinstance(curve_keypoint_normals, (bool, np.bool_)):
         raise ValueError("curve_keypoint_normals must be a boolean.")
     if not isinstance(estimate_penalty_arc_center_offsets, (bool, np.bool_)):
@@ -386,7 +387,43 @@ def fit(saved, mode="joint", width_m=68., near_weight="base", max_nfev=100, refe
         from .partial_numeric_jacobian import PartialNumericJacobian
         jac = PartialNumericJacobian(problem, pattern, scale, (lower, upper), unpack)
         objective = jac.objective
-    solution = least_squares(objective, z0, jac=jac, method="trf", jac_sparsity=pattern, tr_solver="lsmr",
+    solver_jac, solver_pattern = jac, pattern
+    lens_prior = None
+    if lens_regularization is not None:
+        from scipy.optimize._numdiff import approx_derivative
+        from .lens_regularization import LensRegularization
+
+        if problem.distortion.shape != (1, 4) or not kw.get("update_distort_params", True):
+            raise ValueError("Lens regularization requires an optimizable single-k1 cubic polynomial")
+        coefficient_map = np.eye(4) if nodes is None else np.linalg.inv(np.vander(nodes))
+        lens_prior = LensRegularization(kw["resolution"], problem.distortion_variable,
+                                        lens_regularization, coefficient_map=coefficient_map)
+        lens_columns = slice(camera_size-4, camera_size)
+        observation_objective = objective
+        observation_jacobian = jac
+
+        def objective(z):
+            return np.r_[observation_objective(z), lens_prior.residual(z[lens_columns])]
+
+        def solver_jac(z):
+            if callable(observation_jacobian):
+                observation = observation_jacobian(z)
+            else:
+                try:
+                    observation = approx_derivative(observation_objective, z, method="2-point",
+                                                    bounds=(lower, upper), sparsity=pattern)
+                finally:
+                    unpack(z)
+            extra = hstack((csr_matrix((lens_prior.row_count, lens_columns.start)),
+                            csr_matrix(lens_prior.jacobian(z[lens_columns])),
+                            csr_matrix((lens_prior.row_count, len(z)-lens_columns.stop))), format="csr")
+            return vstack((observation, extra), format="csr")
+
+        extra_pattern = hstack((csr_matrix((lens_prior.row_count, lens_columns.start), dtype=bool),
+                                csr_matrix(np.ones((lens_prior.row_count, 4), dtype=bool)),
+                                csr_matrix((lens_prior.row_count, len(z0)-lens_columns.stop), dtype=bool)), format="csr")
+        solver_pattern = vstack((pattern, extra_pattern), format="csr")
+    solution = least_squares(objective, z0, jac=solver_jac, method="trf", jac_sparsity=solver_pattern, tr_solver="lsmr",
                              x_scale="jac", tr_options=dict(atol=1.e-10, btol=1.e-10, maxiter=500),
                              bounds=(lower, upper), max_nfev=max_nfev)
     seconds = perf_counter() - start
@@ -394,9 +431,19 @@ def fit(saved, mode="joint", width_m=68., near_weight="base", max_nfev=100, refe
         raise RuntimeError(solution.message)
     residual = objective(solution.x)
     np.testing.assert_allclose(residual, solution.fun, rtol=1e-10, atol=1e-8)
+    prior_report = None
+    if lens_prior is not None:
+        prior_report = lens_prior.audit(solution.x[lens_columns])
+        lens_prior.require_inverse_coverage(prior_report)
+        residual = residual[:len(problem.labels)]
     fitted_width = float(geometry.width)
     params = convert(solution.x[:camera_size])
     cams, tripod, poly, (Ks, Ws, Ds) = problem.cameras_at(params)
+    if prior_report is not None:
+        domain = prior_report["config"]["fovy_domain_rad"]
+        prior_report["observed_fovy_range_rad"] = [float(cams[:, 0].min()), float(cams[:, 0].max())]
+        prior_report["observed_fovy_outside_deployment_domain_count"] = int(np.count_nonzero(
+            (cams[:, 0] < domain[0]) | (cams[:, 0] > domain[1])))
     costs = {label: float(.5 * np.sum(residual[problem.labels == label]**2)) for label in np.unique(problem.labels)}
     near_by_frame = {}
     for row in rows:
@@ -435,7 +482,14 @@ def fit(saved, mode="joint", width_m=68., near_weight="base", max_nfev=100, refe
                   boundary_global_counts=dict(geometry.global_counts), tangent_global_counts=dict(geometry.tangent_counts),
                   boundary_line_instances=dict(geometry.line_counts),
                   tripod_params=tripod.tolist(), distort_params=poly.tolist(),
+                  distortion_variable=problem.distortion_variable,
                   nodal_abscissae=None if nodes is None else nodes.tolist(), scipy=scipy.__version__, numpy=np.__version__)
+    if prior_report is not None:
+        report["lens_regularization"] = prior_report
+        report["observation_residual_count"] = len(residual)
+        report["residual_count"] = len(solution.fun)
+        report["block_costs"].update(lens_physical=prior_report["physical_cost"],
+                                     lens_smoothness=prior_report["smoothness_cost"])
     if curve_keypoint_normals:
         gb = kw["gb_matching_dict"]
         weights = loss_weights[geometry.global_ids].copy()
@@ -465,6 +519,7 @@ def write_fit(out, saved, fitted, report, rows):
     arc_offsets = report.get("penalty_arc_center_offsets_m", (0., 0.))
     physical_world = global_world(world, global_ids, report["width_m"], report["length_m"], arc_offsets)
     np.savez(out / "refined_result.npz", frame_ids=ids, camera_params=cams, tripod_params=tripod, distort_params=poly,
+             distortion_variable=report.get("distortion_variable", "focal_over_height"),
              init_tripod_params=kw["tripod_params_init"], init_distort_params=kw["distort_params_init"],
              pitch_width_m=report["width_m"], pitch_length_m=report["length_m"],
              penalty_arc_center_offsets_m=arc_offsets,

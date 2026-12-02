@@ -2,7 +2,7 @@
 import numpy as np
 from loguru import logger
 
-from ..utils import project, unproject
+from ..geometry.projection import project, unproject
 
 
 def loc_reproj_error(loc_matching_dict, K_list, w2c_list, dist_coeffs_list, *, rotation_only=False):

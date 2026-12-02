@@ -4,6 +4,7 @@ import numpy as np
 
 from ..utils import line_world_coords_3D_interpolated
 from ..geometry.pitch_result import physical_wireframe
+from ..geometry.distortion_curve import validate_distortion_variable
 from ..solver.observations import camera_params_from_K_w2c
 
 
@@ -43,9 +44,11 @@ def fitted_wireframe(pitch):
     return width_wireframe(pitch.width_m)
 
 
-def camera_readout(K, camera_params, dist_coeffs, tripod, distort_poly):
+def camera_readout(K, camera_params, dist_coeffs, tripod, distort_poly, *,
+                   distortion_variable="focal_over_height"):
     """Return frame-specific PTZ/lens values and the shared tripod/lens model."""
     fovy, pan, tilt = np.asarray(camera_params, dtype=float).reshape(-1)[:3]
+    validate_distortion_variable(distortion_variable)
     polynomial = np.asarray([] if distort_poly is None else distort_poly, dtype=float)
     if polynomial.ndim > 2:
         raise ValueError("Expected one coefficient vector per shared distortion curve")
@@ -57,6 +60,7 @@ def camera_readout(K, camera_params, dist_coeffs, tripod, distort_poly):
         "dist_coeffs": [] if dist_coeffs is None else np.asarray(dist_coeffs, dtype=float).ravel().tolist(),
         "tripod": [] if tripod is None else np.asarray(tripod, dtype=float).ravel().tolist(),
         "distort_poly": np.atleast_2d(polynomial).tolist() if polynomial.size else [],
+        "distortion_variable": distortion_variable,
     }
 
 
@@ -79,8 +83,10 @@ def camera_text_lines(info):
         lines.append(line)
     elif tripod:
         lines.append(f"tripod: {vector(tripod)}")
+    variable = validate_distortion_variable(info.get("distortion_variable", "focal_over_height"))
+    axis = "f/H" if variable == "focal_over_height" else "fovy_rad"
     for k, row in enumerate(info["distort_poly"], start=1):
-        lines.append(f"shared k{k}(f/H) coeffs, high power first: {vector(row)}")
+        lines.append(f"shared k{k}({axis}) coeffs, high power first: {vector(row)}")
     return lines
 
 
@@ -108,6 +114,9 @@ def draw_frame_readout(image, title, error, info, loc_count=None, tri_label='tri
         write(f'{tri_label}: {np.asarray(tp)}', 480, 0.9)
     if info["distort_poly"]:
         coefficients = np.round(np.asarray(info["distort_poly"]).ravel(), 5)
+        variable = validate_distortion_variable(info.get("distortion_variable", "focal_over_height"))
+        if variable != "focal_over_height":
+            poly_label = f"{poly_label}({variable})"
         write(f'{poly_label} coeffs: {coefficients}', 580, 0.9)
     if loc_count is not None:
         write(f'loc matches: {loc_count}', 680, 0.9, (255, 0, 255))

@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "virtualads-joinestimate"
+version = "0.1.0"
+description = "Two-stage in-memory PTZ and pitch calibration from soccer keyframes"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy", "scipy", "opencv-python", "shapely>=2", "loguru", "tqdm",
+]
+
+[project.optional-dependencies]
+matching = ["torch", "networkx"]
+
+[tool.setuptools.packages.find]
+include = ["joinestimate", "joinestimate.*"]
+namespaces = false
+
+[tool.setuptools]
+include-package-data = false

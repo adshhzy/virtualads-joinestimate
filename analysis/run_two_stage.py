@@ -127,7 +127,7 @@ def run(out,case,*,detection_workers=None,detector_cpus=None):
         parsed=parse_params(kw['resolution'],cameras[i],tripod,polynomial)
         for a,b in zip(parsed,(Ks[i],poses[i],distort[i]),strict=True):
             np.testing.assert_allclose(a,b,rtol=1.e-12,atol=1.e-10)
-        jobs.append((int(fid),*parsed,boxes[fid],masks[fid]))
+        jobs.append((int(fid),*parsed,boxes[fid],masks[fid],masks[fid]))
     marks=[]
     audit=[]
     worker_info={}

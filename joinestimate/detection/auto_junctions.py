@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from ..geometry.pitch_geometry import STRAIGHT_JUNCTION_LINES
-from ..utils import project
+from ..geometry.projection import project
 
 
 @dataclass

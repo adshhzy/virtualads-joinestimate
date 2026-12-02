@@ -30,6 +30,7 @@ from tqdm import tqdm
 from .utils import correct_legacy_keypoint_51, draw_field, draw_keypoints, project
 from .soccer_lsd import SoccerLSD
 from .geometry.pitch_result import ResultPitch
+from .geometry.distortion_curve import validate_distortion_variable
 
 
 from .visualization.overlays import (
@@ -74,7 +75,8 @@ def load_loc_match_map(match_result_path, frame_ids=None, min_matches=10):
 
 def render_frame(frame, K, w2c, dist_coeffs, gb_pts3d, gb_pts2d, title, loc_pts2d=None,
                  paired_line_dict=None, tripod_params=None, distort_poly=None, line_detector=None,
-                 tri_label='tripod', poly_label='distort poly', camera_params=None, pitch_width=68., pitch=None):
+                 tri_label='tripod', poly_label='distort poly', camera_params=None, pitch_width=68., pitch=None,
+                 *, distortion_variable="focal_over_height"):
     """参考 gen_render_frames: 球场线 + 全局关键点(投影点绿/观测点黄)
     + 白线约束采样点(红) + 状态标注(重投影误差/Euler/focal/fovy/dist_coeffs/tripod/畸变曲线系数)"""
     rendered = frame.copy()
@@ -97,7 +99,8 @@ def render_frame(frame, K, w2c, dist_coeffs, gb_pts3d, gb_pts2d, title, loc_pts2
     err = float(np.linalg.norm(proj_pts - gb_pts2d, axis=1).mean())
     if camera_params is None:
         camera_params = camera_params_from_K_w2c(K, w2c, frame.shape[0])
-    info = camera_readout(K, camera_params, dist_coeffs, tripod_params, distort_poly)
+    info = camera_readout(K, camera_params, dist_coeffs, tripod_params, distort_poly,
+                          distortion_variable=distortion_variable)
     loc_count = len(loc_pts2d) if loc_pts2d is not None and len(loc_pts2d) else None
     return draw_frame_readout(rendered, title, err, info, loc_count, tri_label, poly_label)
 
@@ -201,17 +204,27 @@ def main():
     init_distort_params = None
     model_path = Path(args.refined).with_name('model.json')
     model = json.loads(model_path.read_text(encoding='utf-8')) if model_path.is_file() else {}
+    distortion_variable = validate_distortion_variable(model.get('distortion_variable', 'focal_over_height'))
+    init_distortion_variable = validate_distortion_variable(model.get('init_distortion_variable', distortion_variable))
     pitch = ResultPitch.read(model)
     npz_path = os.path.join(os.path.dirname(args.refined), 'refined_result.npz')
     if os.path.exists(npz_path):
         with np.load(npz_path) as z:
             tripod_params = z['tripod_params']
             distort_params = z['distort_params']
+            distortion_variable = validate_distortion_variable(str(z.get('distortion_variable', distortion_variable)))
+            if 'distortion_variable' in model and model['distortion_variable'] != distortion_variable:
+                raise ValueError('Distortion variable in model.json differs from refined_result.npz')
+            init_distortion_variable = validate_distortion_variable(str(z.get(
+                'init_distortion_variable', model.get('init_distortion_variable', distortion_variable))))
+            if 'init_distortion_variable' in model and model['init_distortion_variable'] != init_distortion_variable:
+                raise ValueError('Initial distortion variable in model.json differs from refined_result.npz')
             pitch = ResultPitch.read(model, z)
             init_tripod_params = z.get('init_tripod_params', tripod_params)
             init_distort_params = z.get('init_distort_params', distort_params)
     logger.info(f"[viz_compare] init tripod = {init_tripod_params}, final tripod = {tripod_params}")
-    logger.info(f"[viz_compare] init distort poly = {init_distort_params}, final distort poly = {distort_params}")
+    logger.info(f"[viz_compare] init distort poly ({init_distortion_variable}) = {init_distort_params}, "
+                f"final distort poly ({distortion_variable}) = {distort_params}")
 
     line_detector = SoccerLSD(lower_sampling=lower_sampling, max_line_bend_ratio=args.line_bend_ratio,
                                   line_sample_density=args.line_density,
@@ -262,13 +275,15 @@ def main():
                             paired_line_dict=paired, line_detector=line_detector,
                             tripod_params=init_tripod_params, distort_poly=init_distort_params,
                             tri_label='tripod(init)', poly_label='distort poly(init)',
-                            camera_params=camera_params_from_K_w2c(K0, w2c0, int(round(2.0 * K0[1, 2]))))
+                            camera_params=camera_params_from_K_w2c(K0, w2c0, int(round(2.0 * K0[1, 2]))),
+                            distortion_variable=init_distortion_variable)
         rgb1 = render_frame(frame, K1, w2c1, dc1, refined_world, observed,
                             f'REFINED  err={err1:.2f}px', loc_pts2d=loc_pts,
                             paired_line_dict=paired, line_detector=line_detector,
                             tripod_params=tripod_params, distort_poly=distort_params,
                             tri_label='tripod(opt)', poly_label='distort poly(opt)',
-                            camera_params=np.asarray(ref['camera_params']), pitch=pitch)
+                            camera_params=np.asarray(ref['camera_params']), pitch=pitch,
+                            distortion_variable=distortion_variable)
 
         h0, w0 = rgb0.shape[:2]
         compare = np.hstack([rgb0, rgb1])

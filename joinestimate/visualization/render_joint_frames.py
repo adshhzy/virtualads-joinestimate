@@ -13,6 +13,7 @@ from tqdm import tqdm
 
 from ..solver.calibration_cache import input_fingerprint
 from ..geometry.pitch_result import ResultPitch
+from ..geometry.distortion_curve import validate_distortion_variable
 from ..utils import (
     draw_field,
     project,
@@ -218,6 +219,8 @@ def render_cached_frames(args):
     refined = {int(r["frame_id"]): r for r in np.load(args.refined, allow_pickle=True)}
     init_tripod = cache["estimate_kwargs"]["tripod_params_init"]
     init_poly = cache["estimate_kwargs"]["distort_params_init"]
+    init_variable = validate_distortion_variable(cache["estimate_kwargs"].get("distortion_variable", "focal_over_height"))
+    final_variable = validate_distortion_variable(model.get("distortion_variable", "focal_over_height"))
     final_tripod = final_poly = None
     pitch = ResultPitch.read(model)
     params_path = Path(args.refined).with_name("refined_result.npz")
@@ -230,9 +233,14 @@ def render_cached_frames(args):
                     f"Frame IDs in {params_path} differ from refined cameras"
                 )
             final_tripod, final_poly = saved["tripod_params"], saved["distort_params"]
+            final_variable = validate_distortion_variable(str(saved.get("distortion_variable", final_variable)))
+            if "distortion_variable" in model and model["distortion_variable"] != final_variable:
+                raise ValueError("Distortion variable in model.json differs from refined_result.npz")
             pitch = ResultPitch.read(model, saved)
             init_tripod = saved.get("init_tripod_params", init_tripod)
             init_poly = saved.get("init_distort_params", init_poly)
+            if "init_distort_params" in saved:
+                init_variable = validate_distortion_variable(str(saved.get("init_distortion_variable", final_variable)))
     else:
         print(f"Final shared tripod and distortion curve unavailable: {params_path}")
     inputs = {}
@@ -258,7 +266,8 @@ def render_cached_frames(args):
                      "gbpts_3d": fitted_anchors(world, kpidx, pitch)})
     _render_comparison(out, args.max_frames, rows, _solver_pairs(cache),
                        cache["estimate_kwargs"]["resolution"], cache["fingerprint"],
-                       (ResultPitch(), init_tripod, init_poly), (pitch, final_tripod, final_poly),
+                       (ResultPitch(), init_tripod, init_poly, init_variable),
+                       (pitch, final_tripod, final_poly, final_variable),
                        lambda fid: _read_image_file(frame_dir, fid))
 
 
@@ -282,7 +291,8 @@ def render_exported_frames(export_dir, out, max_frames=None):
             return name, archive.read("frames/" + name)
 
         def shared(model):
-            return ResultPitch.read(model), model["tripod_params"], model["distort_params"]
+            return (ResultPitch.read(model), model["tripod_params"], model["distort_params"],
+                    validate_distortion_variable(model.get("distortion_variable", "focal_over_height")))
 
         _render_comparison(Path(out), max_frames, data["frames"], data["matches"],
                            data["resolution"], sha256(encoded).hexdigest(),
@@ -293,8 +303,10 @@ def _render_comparison(out, max_frames, rows, records, resolution, fingerprint,
                        initial_shared, final_shared, load_image):
     from .frame_gallery import write_gallery
 
-    initial_pitch, init_tripod, init_poly = initial_shared
-    pitch, final_tripod, final_poly = final_shared
+    initial_pitch, init_tripod, init_poly = initial_shared[:3]
+    pitch, final_tripod, final_poly = final_shared[:3]
+    init_variable = validate_distortion_variable(initial_shared[3] if len(initial_shared) > 3 else "focal_over_height")
+    final_variable = validate_distortion_variable(final_shared[3] if len(final_shared) > 3 else "focal_over_height")
     selected = rows[:max_frames]
     pairs, endpoints = _match_views(records, {r["frame_id"] for r in selected}, resolution)
     for view in ("distorted", "undistorted"):
@@ -363,7 +375,8 @@ def _render_comparison(out, max_frames, rows, records, resolution, fingerprint,
             initial_angles = camera_params_from_K_w2c(raw["K"], raw["w2c"], image.shape[0])
         camera_info = {
             "initial": camera_readout(
-                raw["K"], initial_angles, raw["dist_coeffs"], init_tripod, init_poly
+                raw["K"], initial_angles, raw["dist_coeffs"], init_tripod, init_poly,
+                distortion_variable=init_variable,
             ),
             "refined": camera_readout(
                 ref["K"],
@@ -371,6 +384,7 @@ def _render_comparison(out, max_frames, rows, records, resolution, fingerprint,
                 ref["dist_coeffs"],
                 final_tripod,
                 final_poly,
+                distortion_variable=final_variable,
             ),
         }
         text_lines = [camera_text_lines(info) for info in camera_info.values()]

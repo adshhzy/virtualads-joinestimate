@@ -7,6 +7,9 @@ env/
 .env
 outputs/
 results/
+build/
+dist/
+*.egg-info/
 *.npy
 *.npz
 *.pt

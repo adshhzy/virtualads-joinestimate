@@ -17,6 +17,15 @@ def canonical_world():
 
 
 class PitchGeometryTests(unittest.TestCase):
+    def test_detector_and_camera_helpers_use_the_same_projection(self):
+        from joinestimate import soccer_lsd, utils
+        from joinestimate.geometry import projection
+
+        for name in ("project", "unproject", "undistort_2d_points"):
+            with self.subTest(operation=name):
+                self.assertIs(getattr(utils, name), getattr(projection, name))
+                self.assertIs(getattr(soccer_lsd, name), getattr(projection, name))
+
     def test_all_57_ids_and_exact_side_tangency(self):
         ids = np.arange(57)
         raw = canonical_world()

@@ -1,34 +1,68 @@
-"""Match warmup keyframes with similar camera viewing directions using saved SIFT features."""
+"""Match PTZ camera neighbors with native SIFT or SuperPoint feature records."""
 
 import cv2
 import numpy as np
 import torch
 from tqdm import tqdm
 
-from ..utils import undistort_2d_points
+from ..geometry.projection import undistort_2d_points
 from .sift_occlusions import clean_match_records, frame_occlusions, valid_points
 
 
-def make_sift_matcher(device):
-    """Load the optional default matcher when the caller has not supplied one."""
+DESCRIPTOR_DIMS = {"sift": 128, "superpoint": 256}
+
+
+def feature_type(stored):
+    """Untagged legacy records are SIFT. Require a tag for new descriptor families."""
+    kind = stored.get("feature_type", "sift")
+    if kind not in DESCRIPTOR_DIMS:
+        raise ValueError(f"Unsupported local feature_type {kind!r}; expected sift or superpoint")
+    return kind
+
+
+def make_feature_matcher(device, kind):
+    """Load the upstream LightGlue checkpoint trained for the supplied features."""
+    if kind not in DESCRIPTOR_DIMS:
+        raise ValueError(f"Unsupported local feature_type {kind!r}")
     try:
         from lightglue import LightGlue
     except ModuleNotFoundError as exc:
         if exc.name != "lightglue":
             raise
         raise ModuleNotFoundError(
-            "The default SIFT matcher requires the lightglue package. "
-            "Install LightGlue or pass your SIFT LightGlue instance with matcher=.",
+            "The default matcher requires lightglue. Install it or supply matcher=.",
             name="lightglue",
         ) from exc
-    return LightGlue(features="sift").eval().to(device)
+    return LightGlue(features=kind).eval().to(device)
+
+
+def make_sift_matcher(device):
+    """Compatibility entry point for the SIFT video sampler and offline tools."""
+    return make_feature_matcher(device, "sift")
+
+
+def batch_matcher(frames, device, matcher=None):
+    kinds = {feature_type(f.get("loc_feats", f.get("loc_feat"))) for f in frames}
+    if len(kinds) != 1:
+        raise ValueError("Cannot match different feature families within the same batch")
+    kind = kinds.pop()
+    if matcher is None:
+        return make_feature_matcher(device, kind)
+    conf = getattr(matcher, "conf", None)
+    if (getattr(conf, "input_dim", DESCRIPTOR_DIMS[kind]) != DESCRIPTOR_DIMS[kind]
+            or getattr(conf, "weights", f"{kind}_lightglue") != f"{kind}_lightglue"):
+        raise ValueError(f"Injected matcher configuration is incompatible with {kind} features")
+    return matcher
 
 
 def saved_features(frame, device, blocked=None):
     stored = frame["loc_feats"] if "loc_feats" in frame else frame["loc_feat"]
+    kind = feature_type(stored)
     features = {}
-    for name, rank in (("keypoints", 3), ("descriptors", 3), ("scales", 2),
-                       ("oris", 2), ("image_size", 2)):
+    fields = [("keypoints", 3), ("descriptors", 3), ("image_size", 2)]
+    if kind == "sift":
+        fields += [("scales", 2), ("oris", 2)]
+    for name, rank in fields:
         tensor = torch.as_tensor(stored[name], device=device, dtype=torch.float32)
         if tensor.ndim == rank - 1:
             tensor = tensor.unsqueeze(0)
@@ -36,8 +70,10 @@ def saved_features(frame, device, blocked=None):
             raise ValueError(f"Frame {frame['index']}: invalid {name} shape {tuple(tensor.shape)}")
         features[name] = tensor
     count = features["keypoints"].shape[1]
-    shapes = {"keypoints": (1, count, 2), "descriptors": (1, count, 128),
-              "scales": (1, count), "oris": (1, count), "image_size": (1, 2)}
+    shapes = {"keypoints": (1, count, 2), "descriptors": (1, count, DESCRIPTOR_DIMS[kind]),
+              "image_size": (1, 2)}
+    if kind == "sift":
+        shapes.update(scales=(1, count), oris=(1, count))
     for name, shape in shapes.items():
         if tuple(features[name].shape) != shape:
             raise ValueError(f"Frame {frame['index']}: expected {name} shape {shape}")
@@ -49,7 +85,7 @@ def saved_features(frame, device, blocked=None):
         valid = torch.as_tensor(stored["local_features_mask"], device=device).bool().reshape(-1).clone()
         if valid.numel() != count:
             raise ValueError(f"Frame {frame['index']}: feature mask length differs from keypoint count")
-    for name in ("keypoints", "descriptors", "scales", "oris"):
+    for name in shapes.keys() - {"image_size"}:
         finite = torch.isfinite(features[name][0])
         valid &= finite if finite.ndim == 1 else finite.all(dim=1)
     descriptors = features["descriptors"][0]
@@ -145,7 +181,7 @@ def match_frames(frames, neighbors, prior_px, ransac_px, device, max_angle_deg=5
     if not pairs_to_match:
         raise ValueError("No camera neighbors within the configured optical-axis angle")
     masks = frame_occlusions(frames, mask_dir)
-    matcher = make_sift_matcher(device)
+    matcher = batch_matcher(frames, device)
     return match_camera_neighbors(frames, pairs_to_match, masks, matcher, device, prior_px, ransac_px)
 
 

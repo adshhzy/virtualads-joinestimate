@@ -11,10 +11,11 @@ _LEGACY_ESTIMATOR_MODULES = (
     "joint_refine_estimate.py", "utils.py", "soccer_lsd.py",
     "detection/center_circle_sampling.py", "solver/projected_circle.py",
     "detection/lower_line_sampling.py", "solver/lower_line_residual.py",
+    "detection/ordinary_line_sampling.py",
     "solver/corner_constraints.py", "matching/sift_occlusions.py",
     "geometry/pitch_geometry.py",
 )
-_ESTIMATOR_MODULES = (*_LEGACY_ESTIMATOR_MODULES, "solver/observations.py")
+_ESTIMATOR_MODULES = (*_LEGACY_ESTIMATOR_MODULES, "solver/observations.py", "geometry/projection.py")
 # The offline snapshot writers consume paths relative to the source checkout.
 ESTIMATOR_FILES = tuple(f"joinestimate/{name}" for name in _ESTIMATOR_MODULES)
 CACHE_PATH = Path("analysis/solver_benchmark/problem.npy")

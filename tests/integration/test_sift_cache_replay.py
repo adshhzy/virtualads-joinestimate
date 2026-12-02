@@ -16,7 +16,7 @@ from analysis.run_shared_width import prepare
 
 class SiftReplayTests(unittest.TestCase):
     def test_two_stage_snapshot_can_import_without_the_checkout(self):
-        project = Path(__file__).resolve().parents[1]
+        project = Path(__file__).resolve().parents[2]
         with TemporaryDirectory() as temporary:
             snapshot = Path(temporary)
             hashes = freeze_sources(project, snapshot, TWO_STAGE_SOURCES)

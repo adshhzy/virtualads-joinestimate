@@ -6,7 +6,7 @@ import unittest
 import cv2
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from soccer_lsd import SoccerLSD
 
 

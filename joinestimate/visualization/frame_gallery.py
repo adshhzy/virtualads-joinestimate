@@ -7,6 +7,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import quote, urlsplit, urlunsplit
 from uuid import uuid4
 
+from ..geometry.distortion_curve import validate_distortion_variable
+
 
 def _relative_image_url(filename):
     path = PurePosixPath(str(filename).replace("\\", "/"))
@@ -47,6 +49,7 @@ def _camera_parameters(camera):
         key: _finite(camera.get(key))
         for key in ("pan_deg", "tilt_deg", "fovy_deg", "focal_px")
     }
+    result["distortion_variable"] = validate_distortion_variable(camera.get("distortion_variable", "focal_over_height"))
     for key in ("dist_coeffs", "tripod"):
         values = camera.get(key)
         result[key] = [] if values is None else [_finite(v) for v in values]
@@ -235,6 +238,8 @@ function showCamera(info) {
   for (let j=0; j<Math.max(a.dist_coeffs.length,b.dist_coeffs.length); j++) {
     row("本帧畸变系数 " + (distort[j] || (j+1)), a.dist_coeffs[j], b.dist_coeffs[j], coeff);
   }
+  row("畸变曲线自变量", a.distortion_variable || "focal_over_height", b.distortion_variable || "focal_over_height",
+      v => v === "fovy_rad" ? "fovy（弧度）" : "focal / height");
   for (let j=0; j<Math.max(a.distort_poly.length,b.distort_poly.length); j++) {
     row("k"+(j+1)+" 多项式系数（高次到常数）", a.distort_poly[j], b.distort_poly[j],
         v => v.map(coeff).join(", "));

@@ -71,9 +71,9 @@ class _FrameDetector:
 
     def measure(self, job):
         if self.image_dir is None:
-            fid, K, pose, distortion, boxes, image, *arc_masks = job
+            fid, K, pose, distortion, boxes, image, *exclusion_masks = job
         else:
-            fid, K, pose, distortion, boxes, *arc_masks = job
+            fid, K, pose, distortion, boxes, *exclusion_masks = job
             path = self.image_dir / f"{fid:05d}.png"
             image = cv2.imread(str(path))
             if image is None:
@@ -81,10 +81,11 @@ class _FrameDetector:
             np.random.seed(int(fid) & 0xffffffff)
         cv2.setRNGSeed(int(fid) & 0x7fffffff)
         start = perf_counter()
-        if len(arc_masks) > 1:
-            raise ValueError("Expected at most one exclusion mask per frame")
+        if len(exclusion_masks) > 2:
+            raise ValueError("Expected at most one arc mask and one ordinary-line mask per frame")
+        arc_exclusion, ordinary_exclusion = (exclusion_masks + [None, None])[:2]
         current = self.detector(cv2.cvtColor(image, cv2.COLOR_BGR2RGB), K, pose, distortion, boxes,
-                                arc_exclusion_mask=arc_masks[0] if arc_masks else None)
+                                arc_exclusion_mask=arc_exclusion, ordinary_exclusion_mask=ordinary_exclusion)
         for label, mark in current.items():
             if "3d_line" in mark:
                 mark["3d_line"] = copy.deepcopy(self.nominal_lines[label])
@@ -109,7 +110,11 @@ def _measure_in_worker(job):
 
 
 def measure_frames(jobs, image_dir, settings, width, length, *, workers=4, cpus=None):
-    """Yield in input order. With image_dir=None each job also carries its native BGR array."""
+    """Yield in input order, with optional trailing arc and ordinary-line masks.
+
+    When image_dir is None, each job carries its BGR image before the masks.
+    A single trailing mask applies to arcs for compatibility with saved jobs.
+    """
     validate_workers(workers, cpus)
     arguments = (image_dir, settings, width, length)
     if workers == 1 and cpus is None:
